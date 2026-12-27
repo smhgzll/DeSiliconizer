@@ -75,6 +75,13 @@ class Voice {
 function soundWorker() {
   let sim = null, voice = null, job = null, nets = [], allowed = 0, made = 0, waiting = false, make = null;
   const again = new MessageChannel();
+  // a whole stretch at once, for a file
+  const render = m => {
+    const v = new Voice(new SwitchSim(m.devices, m.vdd, m.gnd), m.render.sound, m.render.rate), n = Math.ceil(m.render.seconds * Voice.PER_SECOND), all = new Float32Array(n * v.size);
+    v.powerOn();
+    for (let i = 0; i < n; i++) { all.set(v.chunk().samples, i * v.size); if (i % 15 === 0) postMessage({part: i / n}); }
+    postMessage({all}, [all.buffer]);
+  };
   const work = () => {
     waiting = false;
     if (!voice || made >= allowed) return;
@@ -86,7 +93,8 @@ function soundWorker() {
   again.port1.onmessage = work;
   onmessage = e => {
     const m = e.data;
-    if (m.devices) make = () => new SwitchSim(m.devices, m.vdd, m.gnd);
+    if (m.render) return render(m);
+    if (m.devices) { sim = null; make = () => new SwitchSim(m.devices, m.vdd, m.gnd); }
     if (m.start) {
       job = m.start; made = 0; allowed = job.allowed;
       if (job.fresh || !sim) sim = make();
@@ -115,10 +123,35 @@ class Player {
   // the program of the worker as text: a page opened as a file may not load a worker from another file
   static code(...parts) { return `"use strict";\n${[...parts, Voice].join("\n")}\n(${soundWorker})();`; }
 
+  static work() { return new Worker(URL.createObjectURL(new Blob([Player.code(Heap, SwitchSim)], {type: "text/javascript"}))); }
+
+  // the circuit was edited. Not while it plays
+  change(devices, sound) {
+    Object.assign(this, {devices, sound});
+    if (this.worker) this.worker.postMessage({devices, vdd: this.chip.vdd, gnd: this.chip.gnd});
+  }
+
+  // the sound from power-on as a WAV file; tells how far it is, from 0 to 1
+  render(seconds, progress, rate = 44100) {
+    return new Promise((done, fail) => {
+      const w = Player.work();
+      w.onerror = e => { w.terminate(); fail(new Error(e.message)); };
+      w.onmessage = e => { if (e.data.all) { w.terminate(); done(Player.wav(e.data.all, rate)); } else progress(e.data.part); };
+      w.postMessage({devices: this.devices, vdd: this.chip.vdd, gnd: this.chip.gnd, render: {sound: this.sound, seconds, rate}});
+    });
+  }
+  static wav(samples, rate) {
+    const n = samples.length, d = new DataView(new ArrayBuffer(44 + 2 * n)), text = (at, s) => [...s].forEach((c, i) => d.setUint8(at + i, c.charCodeAt(0)));
+    text(0, "RIFF"); d.setUint32(4, 36 + 2 * n, true); text(8, "WAVEfmt "); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+    d.setUint32(24, rate, true); d.setUint32(28, 2 * rate, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true); text(36, "data"); d.setUint32(40, 2 * n, true);
+    for (let i = 0; i < n; i++) d.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, 0.5 * samples[i])) * 32767, true);
+    return new Blob([d], {type: "audio/wav"});
+  }
+
   // from: null for power-on, or the state from which to go on
   start(from, nets) {
     if (!this.worker) {
-      this.worker = new Worker(URL.createObjectURL(new Blob([Player.code(Heap, SwitchSim)], {type: "text/javascript"})));
+      this.worker = Player.work();
       this.worker.onmessage = e => this.take(e.data);
       this.worker.postMessage({devices: this.devices, vdd: this.chip.vdd, gnd: this.chip.gnd});
       this.audio = new AudioContext();
