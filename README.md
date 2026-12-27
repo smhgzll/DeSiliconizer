@@ -7,12 +7,13 @@ It is at an early stage (0.1) and has been tried on one real chip, the UM66T mel
 extracted from photographs of two dies play its melody, "Für Elise", in simulation
 ([WAV, 3 MB](projects/um66t-19l/melody.wav)). The generated Verilog does not play it yet.
 
-**[Try it in your browser](https://smhgzll.github.io/DeSiliconizer/)**: press **Listen** and watch the transistors play the melody. Nothing to install.
+**[Try it in your browser](https://smhgzll.github.io/DeSiliconizer/)**: press **Listen** and watch the transistors play the melody, or press **Melody** and write
+another one into the chip. Nothing to install.
 
 ![The chip as the program sees it](docs/images/um66t_extracted.png)
 
-*The UM66T as the program sees it. Green: NMOS transistors, purple: PMOS transistors, grey: metal. This is drawn from the
-extracted data, not a photograph. The block names were added by hand.*
+*The UM66T as the program sees it. Green: NMOS transistors, pink: PMOS transistors, grey: metal. This is drawn from the
+extracted data with parts of standard size, not a photograph. The block names were added by hand.*
 
 ## Goal
 
@@ -79,6 +80,10 @@ One stage of the clock divider, as extracted. A transistor sits wherever a widen
 [![The transistors running in the browser](docs/images/browser.png)](https://smhgzll.github.io/DeSiliconizer/)
 
 *The [demo page](https://smhgzll.github.io/DeSiliconizer/), which `desiliconizer view` also opens on your computer. The transistors run in the browser at the speed of the chip, and you hear what they put out.*
+
+You can also change the circuit there: cut and draw wires, place transistors, save your edits, export a netlist. The melody editor
+rewires the gates of the ROM, as the factory did for each version of the chip. In a test with three known tunes, the original and
+twelve random melodies, the transistors played all 799 notes as written.
 
 | UM66T | One photo of a damaged die | With the metal of a second, undamaged die |
 |---|---|---|

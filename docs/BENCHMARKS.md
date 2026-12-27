@@ -131,6 +131,27 @@ transistors, steps through all addresses and compares the six outputs with the b
 - **Four weak transistors pull the start lines of the length register low.** They are folded up below square plates and act as
   resistors. Without them all notes were equally long. The program finds these four and no others (`plates.py: folded_loads`).
 
+#### Other melodies
+
+```sh
+python benchmarks/um66t_program.py projects/um66t-19l/output/design.json projects/um66t-19l/program.json
+node benchmarks/um66t_melodies.js projects/um66t-19l/output/chipsim 12
+```
+
+The first command finds out what every place of the two ROMs does, by turning groups of them over and reading the outputs. All 384 places of
+the melody ROM decide exactly one bit of one slot. The second writes melodies into the ROM as the browser page does and compares what the
+transistors play with what was written: pitch within half a semitone, start and length within 0.2 units.
+
+| Melody | Notes right |
+|---|---|
+| The original, Ode to Joy, Twinkle twinkle, Greensleeves | 161 of 161 |
+| The Trout, with the clock at 64 kHz | 42 of 42 |
+| 12 random melodies with 5 to 14 pitches | 638 of 638 |
+| 6 more random melodies (first seed 101), first tried after the repair described below | 329 of 329 |
+
+The first run got only 445 of 581 notes. The drawing had kept old metal beside about 60 gates, and at one place a new bit then tied a ROM line to power. The
+drawing is now checked for that, and is not offered for editing if it fails.
+
 #### The melody in the mask is "Für Elise"
 
 The first four bits of each code, in the order in which the chip reads them, fit the opening of Beethoven's "Für Elise".

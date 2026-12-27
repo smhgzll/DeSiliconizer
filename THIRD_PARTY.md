@@ -33,6 +33,11 @@ and so was the browser page. The files `segdefs.js`, `transdefs.js` and `nodenam
 chipsim-tools (BSD-2-Clause); no code was taken from either project.
 See [docs/RESEARCH.md](docs/RESEARCH.md) for all projects and papers that were studied.
 
+## Melodies in the browser page
+
+The example melodies are free of rights. The notes of "The Trout" follow the voice of Schubert's *Die Forelle*, D. 550, in the score of
+[OpenScore Lieder](https://github.com/OpenScore/Lieder) (CC0-1.0), shortened to fit the chip.
+
 ## Data that is not included
 
 - **UM66T die photograph**, Ken Shirriff, [righto.com](https://www.righto.com/2021/12/reverse-engineering-tiny-1980s-chip.html).

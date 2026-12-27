@@ -93,6 +93,10 @@ desiliconizer view projects/mychip
 This opens `output/chipsim/index.html` (in the desktop application: Analysis > Run in the browser). The page works
 without a network. Wires are coloured by their level while the extracted transistors switch.
 
+The page draws the chip with **standard parts**: wires, strips, contacts and gates of a few fixed sizes, on the grid the chip was
+drawn on. The grid is measured in the photograph (1 µm for the UM66T). Under **Drawing** you can switch to the shapes as they were read
+from the photo, or colour the layers instead of the signals. The standard drawing is a tidy version of what was read, not new evidence.
+
 - Drag to move, turn the wheel to zoom. Click a wire or a transistor to see what drives it. Click again for what
   lies below it.
 - **Force high** and **Force low** hold a net, so you can try an input by hand. **Release** lets go.
@@ -101,6 +105,46 @@ without a network. Wires are coloured by their level while the extracted transis
 - **Show only what moved recently** greys out everything that stands still.
 - Pink nets are tied to power and ground at once, grey nets are driven by nothing. Both usually point to
   a reading error, so this page is a good place to look for them.
+
+### Change the circuit
+
+The tools are above the drawing. Every change takes effect at once, also while the chip runs or plays.
+
+| Tool | Key | What it does |
+|---|---|---|
+| Select | V | Click a part to see it. Below its data you can change the type and size of a transistor, or connect its gate or an end to another wire |
+| Wire | W | A **jumper** joins two places and crosses everything else. **Metal** and **diffusion** join all of their layer that they touch |
+| Contact | C | Joins a wire to the strip below it |
+| Transistor | T | Places a transistor of standard length with strips and contacts. Q turns it |
+| Cut | X | Takes a short piece out of a wire or strip, so that its net falls into two |
+| Delete | Del | Removes the selected piece or transistor |
+| Undo, Redo | Ctrl+Z, Ctrl+Shift+Z | |
+
+- The page says which nets a change joined or split. Joining power and ground is refused.
+- Edits stay in the browser until your next visit. **File > Save edits as a file** (Ctrl+S) keeps them for good; open the file there, or drop
+  it on the page. **Discard all edits** goes back to the chip as it was read.
+- **File** also writes the changed circuit as a SPICE netlist, the drawing as SVG and the sound as WAV.
+- Edits live in the page only. They do not change the project or its outputs. To correct a reading error for good, use the desktop application.
+- After a new analysis the parts may lie elsewhere. An old file then only brings back its melody.
+
+### Write another melody
+
+**Melody** (M) shows the notes in the ROM of the chip. It is there for chips with a `program.json`, so far only for `projects/um66t-19l`.
+
+- Drag a note up or down for its pitch, its right edge for its length. Click beside a note to move it there, or behind the last one to add one.
+  With the keyboard: arrows, 1 to 4 for the length, Enter to add, R for a rest, Delete.
+- Or write text: `E5 D#5 E5:2 R:1`. `:2` is the length, `R` a rest; bars and line ends do not count. **Write to the chip** applies it.
+- **Examples** has free melodies, and the one that was on the chip. Each sets the clock that suits it. "The Trout" is Schubert's song that
+  Samsung washing machines play at the end; it runs at 64 kHz, because at the usual clock of this chip it drags.
+- **Clock** sets the oscillator. A faster clock plays faster, and the notes are tuned again to keep their pitch.
+
+What the page changes is the metal that ties each gate of the ROM to its line or to the supply, as the factory did for every version of
+this chip. So its limits are those of the chip:
+
+- 64 notes and rests, each 1 to 4 units long, and 14 different pitches. After 64 places the chip starts again. A shorter melody is followed by rests, or repeated.
+- The pitches come from a second ROM, which is written too if the melody needs others. With the clock of 44,830 Hz they reach from F#3 to F#6.
+- The chip does not pause between notes, so the same note twice sounds like one long note. The page therefore gives the last unit of
+  the first one to a rest. A note of length 1 leaves no room for that.
 
 The page simulates the order of events, not voltages. It uses the same rules as the simulator behind the checks.
 

@@ -170,7 +170,7 @@ def test_sound_is_offered_only_if_its_nets_are_named(synth, tmp_path):
         clock = {"net": a.name, "hz": 1000, "outputs": [b.name]}
     chipsim.write_program(d, Named, tmp_path)
     assert load(tmp_path / "sound.js") == dict(clock=nid[a.id], hz=1000.0, pulse=None, outputs=[nid[b.id]])
-    assert {f.name for f in tmp_path.iterdir()} == {"index.html", "sim.js", "player.js", "viewer.js", "sound.js"}
+    assert {f.name for f in tmp_path.iterdir()} == {"sound.js"} | {f.name for f in chipsim.VIEWER.iterdir() if f.suffix in (".html", ".js")}
     for clock in (None, {"net": a.name}, {"net": "nowhere", "hz": 1000, "outputs": [b.name]}):
         Named.clock = clock
         chipsim.write_program(d, Named, tmp_path)

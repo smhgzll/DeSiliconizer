@@ -128,6 +128,8 @@ def cmd_view(a):
     elif stored.exists():                                  # the page of the last analysis, with the program and the clock of today
         from .ir.model import Design
         chipsim.write_program(Design.from_json(stored.read_text()), p, page.parent)
+        if not (page.parent / "layout.js").exists():
+            print("This page is from an older version: it shows the shapes of the photo and cannot be edited. --rebuild runs the analysis again.", file=sys.stderr)
     print(page)
     if not a.no_open:
         webbrowser.open(page.resolve().as_uri())

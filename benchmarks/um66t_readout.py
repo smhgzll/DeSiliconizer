@@ -6,7 +6,7 @@ Counter, address decoder, half selects, bypass gates, ROM and pull-downs all run
 has to be held off: at the end mark, which is in the first row, the chip resets its own counter, and the other rows
 could not be read. ``run_free`` gives nothing but the power-on pulse and the clock of the oscillator, an analog circuit
 that a switch simulator cannot run. The tempo registers, the clock of the counter and the precharge are then the chip's
-own work, and it stops when it reads the end mark.
+own work. The end mark plays as a rest; after the last row the counter starts over.
 
 The positions below say where these nets lie in the photo; the extraction never sees them. For scoring only: this is
 no part of the reconstruction, and it plays no melody.

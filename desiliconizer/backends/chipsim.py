@@ -7,8 +7,10 @@ blocks, the exact channel sizes. The viewer next to them is our own and needs no
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import cv2
@@ -17,8 +19,9 @@ from scipy import ndimage
 
 from ..segmentation.metalgate import ND, PD
 from ..verify import sound
-from . import backend, net_names, write_text
+from . import backend, net_names, program, write_text
 from .gds import layer_masks, polygons
+from .layout import standard_layout
 
 VIEWER = Path(__file__).with_name("chipsim_viewer")
 METAL, DIFF, DIFF_GND, DIFF_VDD = 0, 1, 3, 4          # layer numbers of ChipSim
@@ -75,6 +78,36 @@ def _notes(d):
         if i.kind in kinds:
             out[kinds[i.kind]] += i.refs
     return out
+
+
+def write_layout(r, nid, out):
+    """The same die drawn with standard parts; the page draws and edits these. Returns the file and what was said about a ROM."""
+    lay, said, note = standard_layout(r), program.load(r.project), None
+    if said:
+        try:
+            program.place(r, lay, said)
+        except ValueError as e:                            # another photo or another analysis: the page goes without the editor for the ROM
+            said, note = None, f"program.json does not fit this analysis: {e}"
+            lay = standard_layout(r)
+    where = {t.id: i for i, t in enumerate(r.design.transistors)}
+    g, num = lay.grid, lambda n: 0 if n is None else nid[n]                                       # noqa: E731
+    rows = lambda v: "[\n" + ",\n".join(json.dumps(q, separators=(",", ":")) for q in v) + "\n]"      # noqa: E731
+    body = dict(
+        unit=round(g.unit, 5), origin=[round(v, 2) for v in g.origin], grid=bool(g.found), um=r.project.um_per_px,
+        metal=[[num(q[0]), *q[1:]] for q in lay.metal], diff=[[num(q[0]), int(q[1]), *q[2:]] for q in lay.diff],
+        contacts=[[num(q[0]), q[1], q[2], round(q[5], 2)] for q in lay.contacts],
+        devices=[[[[*b[:4], int(b[4])] for b in f] for f in lay.channels[t.id]] for t in r.design.transistors],
+        cells=[[where[c[0]], *c[1:7], nid[c[7]], c[8]] for c in lay.cells])
+    mark = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]                # edits belong to one layout
+    head = ("// The layout drawn anew with standard parts on the grid of the chip. Boxes are [x0, y0, x1, y1] in grid units, y down; pixel = origin + unit * x.\n"
+            "// metal: [net, box]; diff: [net, is n-type, box]; contacts: [net, x, y, confidence]; devices: for every transistor its parts, each a list of\n"
+            "// [box, does the current run upright]; cells: places of a mask ROM [transistor, part, x, y, side of its line, x of the line, x of the other wire, net of the line, bit].\n")
+    text = head + f'var layout = {{"id":"{mark}"' + "".join(f',\n"{k}":{rows(v) if isinstance(v, list) and k != "origin" else json.dumps(v)}' for k, v in body.items()) + "}"
+    files = [write_text(out / "layout.js", text)]
+    if said:
+        said = {k: v for k, v in said.items() if k != "roms"} | {"address": [nid[q] for q in program.address(r, said)]}
+    files.append(write_text(out / "program.js", "// What the places of the mask ROM mean: measured on the extracted transistors, with positions given by hand.\nvar program = " + json.dumps(said, separators=(",", ":"))))
+    return files, note
 
 
 def write_program(d, project, out):
@@ -142,4 +175,7 @@ def write(ctx, folder):
     body = json.dumps(chip, separators=(",", ":"))[:-1]
     files.append(write_text(out / "chip.js", head + f"// Boxes of devices and blocks are in image pixels, y down. devices: [w, l, evidence, confidence, note, boxes]\nvar chip = {body},"
                             + '"rails":[\n' + ",\n".join(line(*s) for s in segs if s[1] == METAL and s[0] in rails) + '\n],"well":[' + ",".join(f"[{q}]" for q in well) + "]}"))
-    return files + write_program(d, r.project, out)
+    more, note = write_layout(r, nid, out)
+    if note:
+        print(note, file=sys.stderr)
+    return files + more + write_program(d, r.project, out)

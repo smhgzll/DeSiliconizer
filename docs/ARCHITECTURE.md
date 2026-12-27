@@ -148,6 +148,17 @@ returns a `Design`, and select it in `pipeline.run`. Everything after `Design` c
 **The browser page.** `backends/chipsim.py` writes the data, `backends/chipsim_viewer/` is the page. `sim.js` repeats
 `verify/emulate.py` in JavaScript, and `tests/test_chipsim.py` runs both on the same circuits. Change them together.
 
+**The standard drawing.** `backends/layout.py` finds the grid of the die from the edges of its thin wires, cuts the metal and the
+diffusion into rectangles (`backends/strips.py`), and rounds them to the grid. Pieces in line get common edges. `layout.js` holds the parts.
+
+**The editor.** `circuit.js` keeps the parts and the links between those that touch. Nets are found anew from the links after every edit.
+What the analysis joined without contact in the drawing is linked to a hub of its net, so that the circuit without edits is exactly the
+extracted one. An edit is a small plain object; undo, saving and loading replay the list. `editor.js` has the tools, `shapes.js` the outlines.
+
+**A ROM that can be written.** `program.json` in a project says where the places of a ROM lie and what they mean. It is given by hand and
+measured by `benchmarks/um66t_program.py`, not found by the extraction. `backends/program.py` draws every place alike and refuses to go on
+if other metal is in the way. `melody.js` turns notes into bits, `roll.js` is the note editor.
+
 **The fast simulator.** `verify/fastsim.cpp` repeats `verify/emulate.py: SwitchSim` in C++ for runs over millions of clock edges.
 `verify/fast.py` compiles it on first use into `~/.cache/desiliconizer` and falls back to Python. `tests/test_fastsim.py`
 compares both. So there are three copies of the same rules, with `sim.js`; change them together.
