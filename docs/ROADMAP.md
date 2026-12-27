@@ -1,0 +1,33 @@
+# Roadmap
+
+## Missing for the UM66T
+
+With two photographs the extracted transistors play the whole melody ([BENCHMARKS.md](BENCHMARKS.md)). Still missing:
+
+- **The melody on the FPGA.** The bare transistors play, the Verilog does not yet: 34 nets of the logic model are open, and the lines of
+  the melody ROM are among them. They are charged first and read afterwards, which the logic recognition takes for a conflict
+  between power and ground. Next step: recognise such precharged lines, and give the FPGA top level a power-on pulse.
+- **Ten nets with too many paths** for the exact analysis, most of them around the ROMs.
+- **Nets with half a driver or none** (19 and 6). The second die is undamaged, so most of this is due to the program.
+- **The oscillator.** It needs resistors, which the program does not model. Its net therefore counts as undriven and the clock
+  has to be given. The large plate at (1670, 6137) is its capacitor.
+- **Names for the blocks.** Tone register, length counter and scale ROM work, but are only reported as flip-flops and gates.
+- **One photograph alone is not enough.** The damaged die still gives 27 % of the nets and no melody.
+- **A photograph with the metal removed** would settle the colours and most crossings.
+
+## Missing in general
+
+- **A second real chip.** All thresholds come from one die. The K561IE11 is a candidate: metal-gate CMOS with a
+  documented function. Its photograph needs permission.
+- **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
+  dropped. This spoils four of seven test dies with a counter that has a reset.
+- **Speed with two photographs.** The analysis takes about eight minutes, most of it in repeated extraction of all places.
+- **Tests for single rules.** Many rules for two photographs are only covered by runs on whole dies.
+- **Polysilicon and several metal layers.** Each needs its own extractor.
+- **Machine learning.** Not used. Public models and data sets are for electron-microscope images of other
+  processes. The synthetic dies could serve as training data.
+- **Width and length of bent gates.** Sizes are right for straight gates only.
+- **SPICE simulation over time.** The netlist loads, but nothing beyond the operating point has been run.
+- **Clock timing.** The own simulator treats clock nets as fast, so it cannot find a clock driver that is too weak.
+- **A test on the FPGA board.**
+- **VHDL and SystemVerilog backends.**

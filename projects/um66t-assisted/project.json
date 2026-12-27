@@ -1,0 +1,217 @@
+{
+ "name": "um66t_assisted",
+ "images": {
+  "top": "../../um66t/die2.jpg"
+ },
+ "technology": "metalgate_cmos",
+ "um_per_px": 0.236,
+ "roi": null,
+ "sha256": {
+  "top": "8c0abc18dec3e4d04e9ba23eda822fa0eace83fe853b35e8a54c92eee07679a6"
+ },
+ "clock": {},
+ "options": {},
+ "annotations": {
+  "seeds": [
+   {
+    "box": [
+     1330,
+     1600,
+     1366,
+     1850
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     1399,
+     1600,
+     1437,
+     1780
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     1373,
+     1600,
+     1392,
+     1850
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     1180,
+     1560,
+     1240,
+     1680
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     1170,
+     1890,
+     1240,
+     2020
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     1491,
+     1600,
+     1527,
+     1850
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     1561,
+     1600,
+     1596,
+     1800
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     1533,
+     1650,
+     1555,
+     1850
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     1710,
+     1780,
+     1750,
+     1920
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     1680,
+     1470,
+     1750,
+     1590
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     469,
+     1163,
+     510,
+     1473
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     540,
+     1163,
+     577,
+     1473
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     635,
+     1163,
+     672,
+     1473
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     705,
+     1163,
+     740,
+     1440
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     678,
+     1163,
+     700,
+     1473
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     750,
+     1060,
+     823,
+     1120
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     515,
+     1163,
+     535,
+     1473
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     430,
+     1062,
+     460,
+     1170
+    ],
+    "cls": "PF"
+   }
+  ],
+  "tiles": [
+   {
+    "x": 2690,
+    "y": 3755,
+    "cls": "ND"
+   },
+   {
+    "x": 2466,
+    "y": 3680,
+    "cls": "PD"
+   },
+   {
+    "x": 2730,
+    "y": 3795,
+    "cls": "PF"
+   },
+   {
+    "x": 2730,
+    "y": 4311,
+    "cls": "PF"
+   },
+   {
+    "x": 2730,
+    "y": 4569,
+    "cls": "PF"
+   },
+   {
+    "x": 2730,
+    "y": 5085,
+    "cls": "PF"
+   }
+  ],
+  "contacts": [],
+  "sites": [],
+  "metal": [],
+  "nets": []
+ },
+ "notes": "Die photo by Ken Shirriff (righto.com, 2021), no stated licence: not distributed with this project. The colour samples were marked by eye in the image. No circuit knowledge from the article is stored here."
+}

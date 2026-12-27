@@ -1,0 +1,16 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# The die photographs have no confirmed licence: neither they nor pictures that show them are
+# redistributed. scripts/fetch_um66t.py downloads the original and checks its hash.
+um66t/*.jpg
+um66t/*.jpeg
+projects/*/output/
+um66t/*.png
+projects/*/*.png
+
+# notes, scripts and pictures of unfinished work; the pictures show the photographs
+wip/

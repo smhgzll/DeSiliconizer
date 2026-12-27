@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desiliconizer"
+description = "From Silicon to Source: turn IC die photographs into netlists, schematics and HDL"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dynamic = ["version"]
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "opencv-python-headless>=4.8",
+  "networkx>=3.1",
+  "gdstk>=0.9.50",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6-Essentials>=6.6"]
+dev = ["pytest>=8", "pytest-xdist>=3"]
+
+[project.scripts]
+desiliconizer = "desiliconizer.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "desiliconizer.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["desiliconizer*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.toml", "*.json", "*.v", "*.cst", "*.tcl", "*.svg"]
+"desiliconizer.backends" = ["chipsim_viewer/*"]
+"desiliconizer.verify" = ["*.cpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

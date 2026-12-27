@@ -1,0 +1,66 @@
+# Single-metal, metal-gate CMOS photographed with the metal in place.
+# All lengths are pixels. They fit images whose narrow wires are about ``wire_px`` wide;
+# bring others to that scale first (desiliconizer new --resize).
+name = "metalgate_cmos"
+description = "Metal-gate CMOS, one aluminium layer, no polysilicon, p-well in an n-substrate"
+extractor = "metalgate"
+um_per_px = 0.236
+
+[scale]
+wire_px = 9.5            # narrow wires on the reference die
+tested = [8, 20]         # wire widths this profile has been tested with
+
+[substrate]
+well_type = "p"          # NMOS sit in the wells
+substrate_net = "vdd"
+well_net = "gnd"
+
+[preprocess]
+brighten = true          # stretch dark photographs until the metal is white; bright ones stay as they are
+# The next two change colours locally.
+flatten = false          # remove slow brightness changes across the die
+denoise = 0              # strength of an edge-preserving filter, 0 is off
+
+[features]
+metal_l = 212            # Lab lightness above which a pixel is metal
+metal_min = 170          # smallest BGR channel of metal (rejects coloured glare)
+min_metal_area = 150
+
+[segment]
+line_thr = 14            # darkness of a diffusion outline
+
+[repair]
+enabled = true
+max_gap = 320
+min_score = 0.7
+
+[extract]
+max_len = 70             # longest gap between source and drain
+min_gate_gap = 30        # shorter gaps cannot be a drawn channel...
+min_gate_metal = 18      # ...unless the metal is this wide
+min_wire_gap = 15
+
+[connect]
+min_width = 24           # narrowest drawn channel
+finger_px = 160
+
+# Used on top of the values above when a second photograph gives the metal (docs/BENCHMARKS.md, "Two photographs").
+[second_photo.segment]
+supply_windows = true    # name supply lines by the long contact windows below them
+second_colours = true    # use the colours of the metal photo as well
+seen_contacts = true     # contacts plain to see in the metal photo prove diffusion
+polarity_worth = 0.08    # measured worth of colour evidence for p against n; the rest is slow drift of the colours
+polarity_cap = 5.0
+open_px = 130.0          # px of open area per nat against diffusion
+open_cap = 6.0
+corner_gap = 18          # widest outline whose corners count, px
+outline_kinds = true     # learn from the die what outlines of wells and of diffusions look like
+hidden_well = 0.4        # weight of "no well ends unseen below a wire"; the outlines now show most well edges
+well_line = 0.4          # log-odds against well outlines; 684 of 3317 outlines are, and one counts up to 1.6 times
+slits = true             # compare regions between the same two edges of metal with each other
+polish_px = 900          # turn every block larger than this once to see if it fits better, px; 0 = off
+
+[second_photo.extract]
+min_wire_gap = 7         # clean wires are 12 to 13 px wide; what passes below must be in line or show no outline
+cover_rule = true        # metal narrower than min_gate_metal is a wire, never a gate
+window_links = false     # long windows connect metal to diffusion; did harm in every run so far

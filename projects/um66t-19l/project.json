@@ -1,0 +1,217 @@
+{
+ "name": "um66t_19l",
+ "images": {
+  "top": "../../um66t/die2.jpg",
+  "metal": "../../um66t/umc_um66t19l_mcmaster_mz_mit20x2.jpg"
+ },
+ "technology": "metalgate_cmos",
+ "um_per_px": 0.236,
+ "roi": null,
+ "sha256": {
+  "top": "8c0abc18dec3e4d04e9ba23eda822fa0eace83fe853b35e8a54c92eee07679a6",
+  "metal": "1846ff276df4b6cc422991047176662de196c42781c16df8657560bdc2148d35"
+ },
+ "clock": {
+  "net": "osc",
+  "hz": 44830,
+  "pulse": "power_on",
+  "outputs": [
+   "out1",
+   "out2"
+  ]
+ },
+ "options": {},
+ "annotations": {
+  "seeds": [
+   {
+    "box": [
+     1330,
+     1600,
+     1366,
+     1850
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     1399,
+     1600,
+     1437,
+     1780
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     1373,
+     1600,
+     1392,
+     1850
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     1180,
+     1560,
+     1240,
+     1680
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     1170,
+     1890,
+     1240,
+     2020
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     1491,
+     1600,
+     1527,
+     1850
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     1561,
+     1600,
+     1596,
+     1800
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     1533,
+     1650,
+     1555,
+     1850
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     1710,
+     1780,
+     1750,
+     1920
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     1680,
+     1470,
+     1750,
+     1590
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     469,
+     1163,
+     510,
+     1473
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     540,
+     1163,
+     577,
+     1473
+    ],
+    "cls": "ND"
+   },
+   {
+    "box": [
+     635,
+     1163,
+     672,
+     1473
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     705,
+     1163,
+     740,
+     1440
+    ],
+    "cls": "PD"
+   },
+   {
+    "box": [
+     678,
+     1163,
+     700,
+     1473
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     750,
+     1060,
+     823,
+     1120
+    ],
+    "cls": "NF"
+   },
+   {
+    "box": [
+     515,
+     1163,
+     535,
+     1473
+    ],
+    "cls": "PF"
+   },
+   {
+    "box": [
+     430,
+     1062,
+     460,
+     1170
+    ],
+    "cls": "PF"
+   }
+  ],
+  "tiles": [],
+  "contacts": [],
+  "sites": [],
+  "metal": [],
+  "nets": [
+   {
+    "x": 1009,
+    "y": 6405,
+    "name": "osc"
+   },
+   {
+    "x": 7272,
+    "y": 4305,
+    "name": "power_on"
+   },
+   {
+    "x": 6429,
+    "y": 391,
+    "name": "out1"
+   },
+   {
+    "x": 3908,
+    "y": 501,
+    "name": "out2"
+   }
+  ]
+ },
+ "notes": "Two dies of the same layout (mask TU3613F): metal from the undamaged UM66T19L die, colours of the silicon from the die in Ken Shirriffs article. The pads are named by hand. The clock frequency is chosen so that the note with period 136 is 659 Hz (E5): the oscillator is analog and its frequency cannot be read from the photo."
+}

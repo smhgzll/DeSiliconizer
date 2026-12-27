@@ -1,0 +1,1215 @@
+"""Device and connectivity extraction for single-metal, metal-gate CMOS.
+
+Where metal separates two diffusion tiles there are two possibilities:
+
+* the diffusion runs on underneath: its outlines cross the metal as dark seams;
+* the metal is a gate: the channel below is undoped, so no outline is there.
+
+The seam strength decides, and is stored with every device as its evidence.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from ..imaging.features import Features
+from .cracked import crumbs_at, one_piece
+from .hooks import hooked
+from .lengthwise import line_across, passages
+from .plates import folded_loads, plate_gates
+from .polarity import wire_ends
+from .repeat import metal_twins
+from .slanted import slanted
+from .staggered import staggered_gates
+from .supply import fed, reread
+from .underpass import lines_up, narrows
+from ..segmentation.metalgate import DIFF, ND, NF, PD, PF, Segmentation, bare_between
+from ..segmentation.contacts import edge_lines
+from ..segmentation.repair import _tips
+from ..segmentation.supply import find_supplies, strip_edges
+
+
+TIP_FROM = 0.4             # evidence needed that diffusion surrounds a wire end (1: seen, 0.5: nothing against it)
+
+
+@dataclass
+class Site:
+    """A place where one metal shape lies over diffusion."""
+    kind: str                 # gate | cross | end | cover | lost
+    metal: int
+    a: int                    # tile on the low side
+    b: int                    # tile on the high side
+    box: tuple                # x0, y0, x1, y1 of the overlap
+    axis: int                 # 0: current/diffusion direction is vertical
+    seam: tuple               # seam strength at both extents
+    open_end: tuple           # metal stops at that extent
+    conf: float
+    contact: float = 0.0      # probability that a contact cut connects metal and diffusion
+    why: str = ""
+    wrapped: bool = False     # the diffusion visibly continues around the metal's end
+    tip: bool = False         # the metal really ends here, with diffusion around the end
+    plain: bool = False       # known to hold no contact
+    length: float = 0.0       # of the channel, where it is longer than the box because it is folded
+
+
+@dataclass
+class Raw:
+    metal_lbl: np.ndarray
+    metal_stats: np.ndarray
+    sites: list
+    ties: list                # (metal id, tile, conf)
+    seam_thr: float
+    links: list = field(default_factory=list)     # accepted connections, filled by connect.build
+    seams: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    same: list = field(default_factory=list)      # (tile, tile): one strip, apart only by a crack at a gate or crossing
+    supplies: dict = field(default_factory=dict)  # metal id: supply.Supply
+    fed: list = field(default_factory=list)       # (metal, tile, window): long contacts inside diffusion
+    hooks: list = field(default_factory=list)     # (metal, tile, is it ground?, place, text): gate wires that end as a supply pin, see hooks.py
+    paired: list = field(default_factory=list)    # (metal, tile, place, text): contacts that the other half of a transmission gate asks for, see drivers.py
+    tied: list = field(default_factory=list)      # (metal, is it ground?, place, text): wires that have to be a supply, see drivers.py
+
+
+def _otsu(v, lo, hi, bins=64):
+    h, e = np.histogram(np.clip(v, lo, hi), bins, (lo, hi))
+    c = (e[1:] + e[:-1]) / 2
+    w0, w1 = np.cumsum(h), h.sum() - np.cumsum(h)
+    m0 = np.cumsum(h * c) / np.maximum(w0, 1)
+    m1 = ((h * c).sum() - np.cumsum(h * c)) / np.maximum(w1, 1)
+    v = w0 * w1 * (m0 - m1) ** 2
+    return float(np.median(c[v >= v.max() * (1 - 1e-6)]))        # clean gap: all cuts in it are equal, take its middle
+
+
+def _peak(img, axis, along, across):
+    """Strongest line running along ``axis`` inside the window (mean along, max across)."""
+    a0, a1, c0, c1 = max(along[0], 0), along[1], max(across[0], 0), across[1]
+    w = img[a0:a1, c0:c1] if axis == 0 else img[c0:c1, a0:a1]
+    if w.size == 0:
+        return 0.0
+    return float(w.mean(axis).max())
+
+
+def _line_below(marks, axis, along, across, inner, *, plain=7.0):
+    """Outline along ``axis`` in the photo of the metal, against the ground between the outlines (``inner``).
+
+    1 is a line as plain as outlines usually are below metal. The edge of the metal itself is as
+    strong between the outlines as at them, so it cancels out.
+    """
+    if along[1] - along[0] < 5 or inner[1] - inner[0] < 4:
+        return 0.0
+    w = marks[along[0]:along[1], inner[0]:inner[1]] if axis == 0 else marks[inner[0]:inner[1], along[0]:along[1]]
+    return min((_peak(marks, axis, along, across) - float(np.median(w.mean(axis)))) / plain, 1.2) if w.size else 0.0
+
+
+def _seam(ridge, metal, axis, s, e, p, side):
+    """Outline strength on the metal relative to the same outline just off the metal.
+
+    The ratio is near 1 when the diffusion runs on below, near 0 at a channel, and
+    does not depend on local focus or contrast. Also tells if the metal ends there.
+    """
+    lo, hi = (p - 8, p + 1) if side < 0 else (p, p + 9)
+    far = (p - 14, p - 9) if side < 0 else (p + 10, p + 15)
+    i0, i1 = (s + 6, e - 5) if e - s > 14 else (s + 4, e - 3)
+    # Leave out the metal's own edge, which is a strong line too.
+    c0 = max(lo - 4, 0)
+    body = metal[i0:i1, c0:hi + 4] if axis == 0 else metal[c0:hi + 4, i0:i1].T
+    body = body.mean(0) > 0.5 if len(body) else np.zeros(body.shape[1], bool)          # a strip too narrow to look inside
+    ok = np.flatnonzero([body[max(k - 4, 0):k + 5].all() for k in range(max(lo, 0) - c0, len(body) - 4)]) + max(lo, 0)
+    if 3 <= len(ok) < hi - lo:
+        on = _peak(ridge, axis, (i0, i1), (int(ok[0]), int(ok[-1]) + 1))
+    else:
+        on = _peak(ridge, axis, (i0, i1), (lo, hi))
+    off = max(_peak(ridge, axis, (s - 9, s - 2), (lo, hi)), _peak(ridge, axis, (e + 3, e + 10), (lo, hi)), 12.0)
+    m = metal[i0:i1, max(far[0], 0):max(far[1], 1)] if axis == 0 else metal[max(far[0], 0):max(far[1], 1), i0:i1]
+    # Compared with the wire itself: a thin or blurred wire never fills the window.
+    q = (p + 1, p + 21) if side < 0 else (p - 20, p)
+    here = metal[i0:i1, max(q[0], 0):q[1]] if axis == 0 else metal[max(q[0], 0):q[1], i0:i1].T
+    full = float(here.mean(0).max()) if here.size else 0.0
+    return on / off, bool(m.size == 0 or m.mean() < min(0.5, 0.5 * full))
+
+
+def _walled(metal, axis, s, e, p, side, *, reach=14):
+    """Does one of the diffusions end at this extent only because other metal covers it?
+
+    Then no outline of a strip runs here, and a line on the metal says nothing about one.
+    """
+    M = metal if axis == 0 else metal.T
+    q = slice(max(p - reach, 0), p) if side < 0 else slice(p + 1, p + 1 + reach)
+    return any(w.size and w.mean(0).max() > 0.7 for w in (M[max(s - 12, 0):max(s - 3, 1), q], M[e + 4:e + 13, q]))
+
+
+def _drawn(marks, axis, s, e, p, side, *, thr=4.0):
+    """Does the second die show the outline that ends the diffusions here? Dirt it does not share."""
+    if marks is None:
+        return True
+    lo, hi = (p - 11, p + 3) if side < 0 else (p - 2, p + 12)
+    return max(_peak(marks, axis, (s - 9, s - 2), (lo, hi)), _peak(marks, axis, (e + 3, e + 10), (lo, hi))) >= thr
+
+
+def _parted(lines, dist, axis, rows, p, q, thr, *, clear=10, least=12, sliver=16):
+    """Does an outline run between two neighbouring tiles that end at p and start at q?
+
+    The metal's own edge is an outline too, so only what lies clear of it counts. Where
+    nothing does, as in the narrow strips of an array, the answer is no: two strips would
+    keep a field gap that is much wider than the crack. A mere sliver of a tile proves nothing.
+    """
+    if rows[1] - rows[0] < sliver:
+        return True
+    L, D = (lines, dist) if axis == 0 else (lines.T, dist.T)
+    for u, v in ((p - 6, p + 9), (q - 8, q + 7)):
+        k = slice(max(rows[0], 0), rows[1]), slice(max(u, 0), v)
+        ok = D[k] >= clear
+        n = ok.sum(0)
+        if (n >= least).any() and ((L[k] * ok).sum(0)[n >= least] / n[n >= least]).max() >= thr:
+            return True
+    return False
+
+
+WALLED = 8.0                # outline from wall to wall of a channel: 5 % of the true ones stay below 3
+
+
+def _wall_to_wall(marks, metal, axis, edge, step, p, q, *, deepest=40, least=6):
+    """Strength of an outline that runs between p and q from the metal at ``edge`` to the next metal, 0 if there is none.
+
+    The glow of both walls leaves the middle of such a channel free, so an outline shows in every row.
+    """
+    A, M = (marks, metal) if axis == 0 else (marks.T, metal.T)
+    w = slice(max(p - 3, 0), q + 4)
+    r = edge + step * np.arange(1, deepest)
+    r = r[(r >= 0) & (r < len(M))]
+    free = (M[r][:, w] == 0).all(1)
+    if not free.any():
+        return 0.0
+    r = r[free.argmax():]
+    wall = (M[r][:, w] > 0).any(1)
+    r = r[:wall.argmax()] if wall.any() else r[:0]           # no second wall: ``_parted`` tells
+    return float(cv2.blur(A[r][:, w].astype(np.float32), (3, 1)).min(0).max()) if len(r) >= least else 0.0
+
+
+def _pieces(rows, metal, dist, tiles, stats, lab, ridge, marks, *, near=14, far=45, plate=110):
+    """Group places that are one: neighbours below one metal, apart only by a crack in the tiles.
+
+    On both sides of the metal the two must share a tile, or no outline may run between
+    their tiles: one gate can have several drains. Up to ``far`` a gap may be dirt, if the
+    second die shows no outline at either side of it and the metal is one short plate.
+    Returns (group of every row, sides (low, high) that are no end of the diffusion).
+    """
+    uf, inner = list(range(len(rows))), [[False, False] for _ in rows]
+
+    def find(i):
+        while uf[i] != i:
+            i = uf[i]
+        return i
+    by = defaultdict(list)
+    for i, q in enumerate(rows):
+        by[q[0], q[3], int(lab[q[1]])].append(i)
+    for (_, ax, cl), ids in by.items():
+        M, T = (metal, tiles) if ax == 0 else (metal.T, tiles.T)
+        ids.sort(key=lambda i: rows[i][6])
+        for k, i in enumerate(ids):
+            s, e, _, p = rows[i][4:8]
+            for j in ids[k + 1:]:
+                s2, e2, p2 = rows[j][4:7]
+                if p2 - p > far:
+                    break
+                lo, hi = max(s, s2), min(e, e2)
+                if p2 < p - 3 or hi - lo < 0.6 * min(e - s, e2 - s2) or hi - lo < 14:
+                    continue
+                lines, thr = (ridge, 9.0) if marks is None else (marks, 4.0)
+                deep = [min(int(stats[rows[i][t], 3 - ax]), int(stats[rows[j][t], 3 - ax]), 40) for t in (1, 2)]
+                if any(rows[i][t] != rows[j][t] and _parted(lines, dist, ax, at, p, p2, thr)
+                       for t, at in ((1, (lo - deep[0], lo - 2)), (2, (hi + 3, hi + deep[1] + 1)))):
+                    continue
+                if marks is not None and any(rows[i][t] != rows[j][t] and _wall_to_wall(marks, metal, ax, at, step, p, p2) >= WALLED
+                                             for t, at, step in ((1, lo, -1), (2, hi, 1))):
+                    continue
+                if p2 - p > near and (marks is None or _drawn(marks, ax, s, e, p, 1) or _drawn(marks, ax, s2, e2, p2, -1)):
+                    continue
+                if p2 - p > near:
+                    row = M[(lo + hi) // 2]
+                    left, right = row[max(p - plate, 0):p + 1][::-1], row[p:p + plate + 1]
+                    if left.all() or right.all() or left.argmin() + right.argmin() > plate:
+                        continue
+                if p2 - p > 1 and M[lo + 6:hi - 5, p:p2 + 1].mean() < 0.9:
+                    continue
+                gap = np.r_[T[max(lo - 12, 0):max(lo - 3, 1), p:p2 + 1].ravel(), T[hi + 4:hi + 13, p:p2 + 1].ravel()]
+                gap = gap[gap > 0]
+                if len(gap) and (lab[gap] != cl).mean() > 0.5:
+                    continue
+                inner[i][1] = inner[j][0] = True
+                uf[find(j)] = find(i)
+                break
+    return [find(i) for i in range(len(rows))], inner
+
+
+def _real_end(metal, axis, s, e, p, side, *, inside=24, outside=30):
+    """Where the metal really stops: tiles may end a little before or after it does."""
+    M = metal if axis == 0 else metal.T
+    q = np.arange(p - side * inside, p + side * outside, side)
+    q = q[(q >= 0) & (q < M.shape[1])]
+    on = M[s + 6:e - 5, q].mean(0) > 0.5
+    k = np.flatnonzero(on[: inside + 1])
+    if not len(k):
+        return p
+    k = int(k[-1])
+    stop = np.flatnonzero(~on[k:])
+    return int(q[k + stop[0] - 1]) if len(stop) else p
+
+
+def _first_beyond(tiles, axis, s, e, p, side, *, reach=10, rim=5):
+    """Tile met first when leaving the metal at its end, or 0 if unclear.
+
+    It must reach past the wire on both sides, as a contact pad does. What is only as
+    wide as the wire is the bed of metal that was scratched off.
+    """
+    T = tiles if axis == 0 else tiles.T
+    q = np.arange(p + side, p + side * (reach + 1), side)
+    q = q[(q >= 0) & (q < T.shape[1])]
+    mid, half = (s + e) // 2, max((e - s) // 6, 2)
+    w = T[max(mid - half, 0):mid + half + 1, q]
+    if not w.size:
+        return 0
+    t = w[np.arange(len(w)), (w > 0).argmax(1)]
+    c = np.bincount(t).argmax()
+    if (t == c).mean() < 0.7:
+        return 0
+    pad = T[max(s - rim, 0):e + rim + 1][:, q] == c
+    return int(c) if (pad[:4].any(0) & pad[-4:].any(0) & (pad.mean(0) > 0.75)).any() else 0
+
+
+def _goes_on(ridge, axis, s, e, p, side, *, thr=9.0, share=0.8, reach=(6, 26)):
+    """Do both edges of a wire carry on past its end, as the outline of removed metal?"""
+    R = ridge if axis == 0 else ridge.T
+    a, b = (p - reach[1], p - reach[0]) if side < 0 else (p + reach[0], p + reach[1])
+    if a < 0 or b > R.shape[1]:
+        return False
+    return all((R[max(c - 5, 0):c + 6, a:b].max(0) > thr).mean() >= share for c in (s, e))
+
+
+def _tip(ridge, metal, axis, s, e, p, side, *, thr=9.0, rim=7):
+    """What kind of end is this: ``bend``, ``flush``, ``broken`` or a plain ``end``?
+
+    A contact is drawn with diffusion around it. A wire that turns a corner here, stops
+    right at an outline or goes on as the outline of scratched-off metal holds none.
+    """
+    M, R = (metal, ridge) if axis == 0 else (metal.T, ridge.T)
+    inner = slice(p, p + 13) if side < 0 else slice(max(p - 12, 0), p + 1)
+    for rows in (slice(max(s - 16, 0), max(s - 3, 1)), slice(e + 4, e + 17)):
+        w = M[rows, inner]
+        if w.size and w.mean(1).min() > 0.35:
+            return "bend"
+    a, b = (p - 22, p - 8) if side < 0 else (p + 9, p + 23)
+    along = [R[max(c - 3, 0):c + 8, max(a, 0):b] for c in (s, e - 5)]
+    if all(w.size and np.median(w, 1).max() > thr for w in along):
+        return "broken"
+    a, b = (p - rim, p - 1) if side < 0 else (p + 2, p + rim + 1)
+    across = R[max(s - 8, 0):e + 9, max(a, 0):b]
+    if across.size and np.quantile(across, 0.2, axis=0).max() > thr:
+        return "flush"
+    return "end"
+
+
+def _wraps(tiles, is_field, a, b, ridge, metal, axis, s, e, p, side, thr=0.6, cross_thr=9.0):
+    """Does the diffusion's side outline pass by outside an open metal end?
+
+    Then the diffusion is continuous around the tip: a wire ending in a contact, not a gate.
+    """
+    # The site starts where the tiles end; look for the metal's real tip from there.
+    q = np.arange(p, p + 20) if side < 0 else np.arange(p, p - 20, -1)
+    q = q[(q >= 0) & (q < metal.shape[1 - axis])]
+    m = (metal[s + 6:e - 5, q] if axis == 0 else metal[q, s + 6:e - 5].T).mean(0) > 0.5
+    if not m.any():
+        return False
+    p = int(q[m.argmax()])
+    lo, hi = (p - 21, p - 6) if side < 0 else (p + 7, p + 22)
+    lo = max(lo, 0)
+    w = ridge[s - 6:e + 7, lo:hi] if axis == 0 else ridge[lo:hi, s - 6:e + 7].T
+    m = metal[s - 6:e + 7, lo:hi] if axis == 0 else metal[lo:hi, s - 6:e + 7].T
+    if w.shape[0] < 12 or w.shape[1] < 5 or m.any():
+        return False
+    # The line must be unbroken over the full height, so take a low quantile along it.
+    prof = np.quantile(cv2.blur(w.astype(np.float32), (1, 5)), 0.1, axis=0)
+    k = int(prof.argmax())
+    line = prof[k]
+    # It must be the outline of these two diffusions, not of a neighbour: between the
+    # tip and the line there is nothing but them.
+    q0, q1 = (lo + k + 3, p - 3) if side < 0 else (p + 4, lo + k - 2)
+    if q1 - q0 < 3:
+        return False
+    H = tiles.shape[axis]
+    def share(rows, t):                       # best row: some lie on the rim or on an outline
+        rows = np.clip(rows, 0, H - 1)
+        return ((tiles[rows, q0:q1] if axis == 0 else tiles[q0:q1, rows].T) == t).mean(1).max()
+    if share(np.arange(s - 12, s - 3), a) < 0.7 or share(np.arange(e + 4, e + 13), b) < 0.7:
+        return False
+    off = max(_peak(ridge, axis, (s - 14, s - 4), (lo, hi)), _peak(ridge, axis, (e + 5, e + 15), (lo, hi)), 12.0)
+    if line / off <= thr:
+        return False
+    # Field right behind the tip, or outlines running across the gap, prove a cut instead.
+    gap = tiles[s + 3:e - 2, q0:q1] if axis == 0 else tiles[q0:q1, s + 3:e - 2]
+    if is_field[gap].mean() > 0.2:
+        return False
+    across = [ridge[max(c - 2, 0):c + 7, q0:q1] if axis == 0 else ridge[q0:q1, max(c - 2, 0):c + 7].T for c in (s, e - 5)]
+    return min(float(np.median(q, 1).max()) for q in across) <= cross_thr
+
+
+def _field_beyond(tiles, is_field, ridge, axis, s, e, p, side, thr=9.0):
+    """Is the diffusion cut just past an open metal end?
+
+    Either a field tile sits there, or both diffusion edges carry on past the metal,
+    parallel to it, which leaves room for nothing but field between them.
+    """
+    q = (p - 20, p - 8) if side < 0 else (p + 9, p + 21)
+    # Median along the edge: an outline that merely crosses the window must not count.
+    def edge(c):
+        a0, c0 = max(q[0], 0), max(c - 2, 0)
+        w = ridge[c0:c + 7, a0:q[1]] if axis == 0 else ridge[a0:q[1], c0:c + 7].T
+        return float(np.median(w, 1).max()) if w.size else 0.0
+    edges = [edge(c) for c in (s, e - 5)]
+    if min(edges) > thr:
+        return True
+    lo, hi = (p - 24, p - 4) if side < 0 else (p + 5, p + 25)
+    lo = max(lo, 0)
+    w = tiles[s + 3:e - 2, lo:hi] if axis == 0 else tiles[lo:hi, s + 3:e - 2]
+    return bool(w.size and is_field[w].mean() > 0.15)
+
+
+TURNS = "a wire that turns below the strip, narrower than the minimum gate length on part of the way"
+SURE = (TURNS, "bare field", "field visible", "metal narrower")       # the picture or the design rule leaves no doubt
+
+
+def _vote_twins(sites, metal, lab, *, least=8, share=0.9):
+    """Read a doubtful place like the many others that have the same metal around them.
+
+    On the UM66T this gives the right answer at 99 % of the places that are certain anyway.
+    """
+    # What a wire does that turns is known for that very place only: for the others it counts as the gate it looks like.
+    twins, was = metal_twins(metal, sites, lab), np.array([s.kind == "gate" or s.why.startswith(TURNS) for s in sites])
+    for s, k, q in zip(sites, was, twins):
+        if len(q) < least or s.why.startswith(SURE):
+            continue
+        p = was[q].mean()
+        if max(p, 1 - p) < share:
+            continue
+        if (p > 0.5) != k:
+            s.kind, s.wrapped, s.tip = "gate" if p > 0.5 else "cross", False, False
+            s.why = f"rule: {int(round(max(p, 1 - p) * len(q)))} of {len(q)} places with the same metal are a {'gate' if p > 0.5 else 'plain crossing'}; here: {s.why}"
+            s.conf = 0.9 * float(max(p, 1 - p))
+
+
+UNSEEN = 3                  # an outline below a thin wire is stronger in 99 % of all places
+EDGE_SEEN = 11              # an outline beside metal that is there beyond doubt, in the clean photo
+EDGE_WITHOUT_METAL = 6      # the same where metal covers less than half of the way: 0 to 3 along real strips, 8 to 15 between two
+LONGEST_GATE = 46           # px along the channel; what is longer needs a look at the way between
+
+
+def parted(tiles, is_field, metal, box, axis, *, widest=24, reach=14):
+    """Is field seen beside a narrow wire somewhere between two diffusions?
+
+    A wire that runs from one diffusion into the other is neither a gate nor a crossing, and
+    no diffusion fits below it unseen. ``box`` is the place between them, ``axis`` the way
+    from one to the other. Field on one side is enough where diffusion shows further on.
+    """
+    x0, y0, x1, y1 = box if axis == 0 else (box[1], box[0], box[3], box[2])
+    T, M = (tiles, metal) if axis == 0 else (tiles.T, metal.T)
+    lo, hi = max(x0 - widest - reach, 0), min(x1 + widest + reach, M.shape[1])
+    m, t = M[y0:y1, lo:hi] > 0, T[y0:y1, lo:hi]
+    n, w = m.shape
+    col, rows = np.arange(w), np.arange(n)
+    far = np.where(m[:, x0 - lo:x1 - lo], np.abs(col[x0 - lo:x1 - lo] - (x0 + x1) / 2 + lo), 1e6)       # the wire next to the middle
+    c = far.argmin(1) + x0 - lo
+    ok = far.min(1) < 1e6
+    left = np.maximum.accumulate(np.where(m, -1, col), 1)[rows, c]
+    right = np.minimum.accumulate(np.where(m, w, col)[:, ::-1], 1)[:, ::-1][rows, c]
+    ok &= (left >= 0) & (right < w) & (right - left - 1 <= widest)
+    seen = []
+    for start, step in ((left, -1), (right, 1)):
+        k = start[:, None] + step * np.arange(reach)
+        inside = (k >= 0) & (k < w)
+        k = np.clip(k, 0, w - 1)
+        v, stop = t[rows[:, None], k], m[rows[:, None], k] | ~inside
+        hit = (v > 0) | stop
+        i = hit.argmax(1)
+        v = np.where(hit.any(1) & ~stop[rows, i], v[rows, i], 0)
+        seen.append(np.where(v == 0, 0, np.where(is_field[v], 1, 2)))
+    a, b = (np.where(ok, v, 0) for v in seen)
+    both, one, diff = (a == 1) & (b == 1), a + b == 1, (a == 2) | (b == 2)
+    return bool(both.any() or (one.sum() >= 2 and diff.sum() >= 8))
+
+
+
+def edge_beside(tiles, metal, marks, a, b, box, axis, *, wide=34, along=8, off=2):
+    """Strength of the outline that parts regions ``a`` and ``b`` beside the metal; 0 if metal alone parts them.
+
+    Of all ways from one to the other that keep clear of metal, the one that meets the faintest line counts.
+    """
+    gx, gy = (wide, along) if axis == 0 else (along, wide)
+    q = slice(max(box[1] - gy, 0), box[3] + gy), slice(max(box[0] - gx, 0), box[2] + gx)
+    A, B = tiles[q] == a, tiles[q] == b
+    free = (cv2.erode((metal[q] == 0).astype(np.uint8), np.ones((2 * off - 1, 2 * off - 1), np.uint8)) > 0) | A | B
+    line = np.where(A | B, 0, marks[q])
+
+    def joined(level):
+        lbl = cv2.connectedComponents((free & (line <= level)).astype(np.uint8), connectivity=4)[1]
+        return bool(np.intersect1d(lbl[A], lbl[B]).any())
+    if not A.any() or not B.any() or not joined(255):
+        return 0
+    lo, hi = -1, 255                                         # not joined at lo, joined at hi
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        lo, hi = (lo, mid) if joined(mid) else (mid, hi)
+    return hi
+
+
+def covered(metal, box, axis, *, least=5):
+    """Share of a strip's width that metal lies over; below its bends and ends the rest of the strip is plain to see."""
+    m = metal[box[1]:box[3], box[0]:box[2]]
+    return float(((m if axis == 0 else m.T).sum(0) >= least).mean()) if m.size else 0.0
+
+
+def _beyond(tiles, lab, box, axis, cls, *, far=45, slack=8):
+    """What the two strips do beyond either end of the place ``box`` that they share.
+
+    "between": field shows between them; "line": their sides are in line; "offset": one goes on, the other
+    does not; "": nothing of that; "?": the picture ends.
+    """
+    x0, y0, x1, y1 = box if axis == 0 else (box[1], box[0], box[3], box[2])
+    T = tiles if axis == 0 else tiles.T
+    h, w = T.shape
+    n = y1 - y0
+    rows = [np.clip(np.arange(*q), 0, h - 1) for q in ((y0 - 7, y0 - 1), (y1 + 1, y1 + 7), (y0 + n // 3, y1 - n // 3 + 1))]
+    out = []
+    for p in (x0 - np.arange(1, far + 1), x1 - 1 + np.arange(1, far + 1)):
+        if p.min() < 0 or p.max() >= w:
+            out.append("?")
+            continue
+        kind = []
+        for r in rows:
+            q = T[r][:, p]
+            c = np.where(q > 0, lab[q], -1)
+            kind.append(np.where((c == cls).any(0), 2, np.where(((c == NF) | (c == PF)).any(0), 1, 0)))
+        a, b, c = kind
+        ends = [int(np.flatnonzero(k == 1)[0]) if (k == 1).any() else None for k in (a, b)]
+        ea, eb = (far if e is None else e for e in ends)
+        m = np.flatnonzero(c == 1)
+        m = m[m < min(ea, eb)]
+        if len(m) >= 3 and (a[m[0]:ea] == 2).any() and (b[m[0]:eb] == 2).any():
+            out.append("between")
+        elif None not in ends and abs(ea - eb) <= slack:
+            out.append("line")
+        elif ends[0] is not None and (b[ea + slack:eb] == 2).any() or ends[1] is not None and (a[eb + slack:ea] == 2).any():
+            out.append("offset")
+        else:
+            out.append("")
+    return out
+
+
+def side_by_side(tiles, lab, box, axis, cls, *, far=45, slack=8):
+    """Are these two strips along a wire, with the wire hiding the gap between them?
+
+    One strip that passes below a wire has its sides in line. Two strips do not: they end at
+    different places, and where the wire turns away field shows between them. Both must be
+    seen, at either end of the place ``box`` that they share.
+    """
+    return sorted(_beyond(tiles, lab, box, axis, cls, far=far, slack=slack)) == ["between", "offset"]
+
+
+def two_islands(tiles, lab, stats, soft, metal, a, b, box, axis, *, level=8, faint=3.0):
+    """Do two strips with one end in line lie on both sides of a thin wire?
+
+    Field shows between them where the wire turns away. If they were the two legs of one strip, the edge at the end that
+    they share would show on the metal. In the clean photo of the UM66T field shows between the sides of 5 of 2,366
+    crossings: at one the metal is plain (2.0), at the others the edge is there (3.7 to 16.5).
+    """
+    x0, y0, x1, y1 = box
+    ends = [(int(stats[t, axis]), int(stats[t, axis] + stats[t, 2 + axis])) for t in (a, b)]
+    lo, hi = max(e[0] for e in ends), min(e[1] for e in ends)
+    on = np.flatnonzero((metal[y0:y1, x0:x1] > 0).mean(1 - axis) > 0.6)
+    shared = [abs(ends[0][k] - ends[1][k]) <= level for k in (0, 1)]
+    if hi - lo < 14 or not 8 <= len(on) <= 24 or not any(shared) or "between" not in _beyond(tiles, lab, box, axis, lab[a]):
+        return False
+    p, q = (y0, x0)[axis] + int(on[0]), (y0, x0)[axis] + int(on[-1]) + 1
+    seen = edge_lines(soft, metal, (lo, p, hi, q) if axis == 0 else (p, lo, q, hi), axis, both=True)
+    return seen is not None and max(v for v, k in zip(seen, shared) if k) < faint
+
+
+SIDE_SEEN = 4.0             # outline response of a strip's side seen through metal: 8 and more, or below 3
+
+
+def ends_at_metal(marks, metal, tiles, lab, box, axis, *, rim=5, near=9, reach=16):
+    """Does a strip end where wide metal begins, instead of passing below it?
+
+    Outlines show through the metal of the second photo. Where the side of a strip is seen
+    up to the metal, it must go on inside if the strip does.
+    """
+    x0, y0, x1, y1 = box if axis == 0 else (box[1], box[0], box[3], box[2])
+    A, M, T = (marks, metal, tiles) if axis == 0 else (marks.T, metal.T, tiles.T)
+    lo, hi = max(x0 - near - 2, 0), min(x1 + near + 2, A.shape[1])
+    r = np.flatnonzero((M[y0:y1, x0:x1] > 0).mean(1) > 0.9)
+    if len(r) < 2 * rim + 10:
+        return False
+    rows = slice(y0 + r[0] + rim, y0 + r[-1] - rim + 1)
+    line = np.quantile(cv2.dilate(np.ascontiguousarray(A[rows, lo:hi]), np.ones((1, 3), np.uint8)), 0.3, axis=0)
+    line = np.where((M[rows, lo:hi] > 0).all(0), line, np.nan)
+
+    def side(x, step):
+        """Outline response at this side, and whether one of the strips visibly ends here."""
+        v = line[max(x - near - lo, 0):x + near - lo]
+        v = float(np.nanmax(v)) if np.isfinite(v).any() else None
+        seen = False
+        for y in (slice(max(y0 - 7, 0), y0 - 1), slice(y1 + 1, y1 + 7)):
+            for u in range(x if step > 0 else x - 1, x + step * reach, step):
+                if not 0 <= u < A.shape[1] or M[y, u].any():
+                    break
+                t = T[y, u]
+                t = t[t > 0]
+                if len(t):
+                    seen |= bool(np.isin(lab[t], (NF, PF)).any())
+                    if seen or u != x:
+                        break
+        return v, seen
+    got = [side(x0, -1), side(x1, 1)]
+    if any(v is not None and v >= SIDE_SEEN for v, _ in got):
+        return False
+    return any(v is not None and seen for v, seen in got)
+
+
+def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap=30, min_gate_metal=18, min_wire_gap=7, min_terminal=8,
+            window_links=False, cover_rule=False) -> Raw:
+    n, ml, ms, _ = cv2.connectedComponentsWithStats(f.metal, connectivity=4)
+    r, lab, tconf = seg.runs, seg.label, seg.conf
+    is_d = DIFF[lab].astype(bool)
+    is_d[0] = False
+    is_f = ~is_d
+    is_f[0] = False
+    gap = r.e - r.s
+    # A thin gap counts only between tiles that line up: one strip below a narrow wire.
+    v = r.axis == 1
+    lo = lambda t: np.where(v, seg.stats[t, 1], seg.stats[t, 0])                          # noqa: E731
+    ext = lambda t: np.where(v, seg.stats[t, 3], seg.stats[t, 2])                         # noqa: E731
+    level = (np.abs(lo(r.a) - lo(r.b)) <= 5) & (np.abs(lo(r.a) + ext(r.a) - lo(r.b) - ext(r.b)) <= 5)
+    alike = is_d[r.a] & (lab[r.a] == lab[r.b]) & (r.a != r.b)
+    depth = cv2.distanceTransform((f.metal > 0).astype(np.uint8), cv2.DIST_L2, 3) if f.marks is not None else None
+    for i in np.flatnonzero(alike & ~level & (r.metal >= 8) & (gap >= min_wire_gap) & (gap < 15) & (r.length >= min_w)):
+        level[i] = lines_up(seg.tiles, r, i)                 # one strip that turns a corner further on
+        if not level[i] and f.marks is not None:             # one region that is wider on one side of the wire
+            s, e, p0, p1 = int(r.s[i]) + 1, int(r.e[i]), int(r.p0[i]), int(r.p1[i]) + 1
+            level[i] = line_across(f.marks, depth, (p0, s, p1, e) if r.axis[i] == 0 else (s, p0, e, p1), r.axis[i]) <= UNSEEN
+    base = (r.metal > 3) & ((gap >= 15) | (gap >= min_wire_gap) & level & (r.a != r.b)) & (gap <= max_len) & (r.length >= min_w)
+    pair = np.flatnonzero(base & (r.a != r.b) & is_d[r.a] & is_d[r.b] & (lab[r.a] == lab[r.b]))
+    # Pieces of one metal shape between the same two tiles (oval plus its neck) are one place.
+    merged = {}
+    for i in pair[np.lexsort((r.p0[pair], r.axis[pair], r.b[pair], r.a[pair]))]:
+        a, b, ax, s, e, p0, p1, w = (int(v[i]) for v in (r.a, r.b, r.axis, r.s, r.e, r.p0, r.p1, r.metal))
+        q = merged.setdefault((a, b, ax), [])
+        if q and p0 - q[-1][3] <= 14 and abs(s - q[-1][0]) < 20:
+            t = q[-1]
+            if w > t[4]:
+                t[0], t[1], t[4] = s, e, w
+            t[3] = max(t[3], p1)
+        else:
+            q.append([s, e, p0, p1, w])
+    rows, vals = [], []
+    for (a, b, ax), q in merged.items():
+        for s, e, p0, p1, w in q:
+            l, lo = _seam(f.ridge, f.metal, ax, s, e, p0, -1)
+            h, ho = _seam(f.ridge, f.metal, ax, s, e, p1, +1)
+            rows.append((a, b, ax, s, e, p0, p1, w, l, lo, h, ho))
+            vals += [v for v, o in ((l, lo), (h, ho)) if not o]
+    vals = np.array(vals)
+    thr = _otsu(vals, 0, 1.5) if len(vals) > 20 else 0.6
+    places = []
+    for a, b, ax, s, e, p0, p1, w, l, lo, h, ho in rows:
+        box = (p0, s, p1 + 1, e + 1) if ax == 0 else (s, p0, e + 1, p1 + 1)
+        c = ml[(box[1] + box[3]) // 2, (box[0] + box[2]) // 2]
+        if c == 0:
+            sub = ml[box[1]:box[3], box[0]:box[2]]
+            sub = sub[sub > 0]
+            if not len(sub):
+                continue
+            c = np.bincount(sub).argmax()
+        places.append((int(c), a, b, ax, s, e, p0, p1, w, l, lo, h, ho))
+    faint_marks = None if f.marks is None else cv2.GaussianBlur(f.marks.astype(np.float32), (0, 0), 1)
+    group, inner = _pieces(places, f.metal, f.dist, seg.tiles, seg.stats, lab, f.ridge, f.marks)
+    judged = defaultdict(list)
+    for (c, a, b, ax, s, e, p0, p1, w, l, lo, h, ho), g, (il, ih) in zip(places, group, inner):
+        box = (p0, s, p1 + 1, e + 1) if ax == 0 else (s, p0, e + 1, p1 + 1)
+        if e - s >= LONGEST_GATE and parted(seg.tiles, is_f, f.metal, box, ax):
+            continue
+        closed = [v for v, o in ((l, lo), (h, ho)) if not o]
+        real = [_real_end(f.metal, ax, s, e, pp, side) if o else pp for side, o, pp in ((-1, lo, p0), (1, ho, p1))]
+        ends = [_tip(f.ridge, f.metal, ax, s, e, pp, side) if o else "" for side, o, pp in ((-1, lo, real[0]), (1, ho, real[1]))]
+        mute = [i or _walled(f.metal, ax, s, e, pp, side) or not _drawn(f.marks, ax, s, e, pp, side) for i, side, pp in ((il, -1, p0), (ih, 1, p1))]
+        votes = [float(np.tanh((v - thr) / (0.35 * thr))) for v, o, k in ((l, lo, 0), (h, ho, 1)) if not o and not mute[k]]
+        opened = [None, None]
+        for k, (side, o, pp) in enumerate(((-1, lo, real[0]), (1, ho, real[1]))):
+            if o and ends[k] == "bend" and closed:           # the wire goes on: this side says nothing
+                continue
+            if o:          # a field tile past the metal's end proves the diffusion is cut
+                t = _first_beyond(seg.tiles, ax, s, e, pp, side)
+                if ends[k] == "end" and t and lab[t] == lab[a]:
+                    opened[k] = 1.0                      # diffusion of the same kind right behind the tip
+                elif _wraps(seg.tiles, is_f, a, b, f.ridge, f.metal, ax, s, e, pp, side):
+                    opened[k] = 1.0
+                elif _field_beyond(seg.tiles, is_f, f.ridge, ax, s, e, pp, side):
+                    opened[k] = -1.0
+                else:
+                    opened[k] = 0.5
+                votes.append(opened[k])
+        sure = False
+        z, why = (float(np.mean(votes)), "outline seam on metal") if votes else (-0.5, "as wide as a gate; no outline to follow on either side")
+        if any(o and v == -1.0 for o, v in zip((lo, ho), opened)):
+            z, why, sure = min(z, -0.8), "field visible between the diffusions past the metal end", True
+        lo_, hi_ = max(seg.stats[a, ax], seg.stats[b, ax]), min(seg.stats[a, ax] + seg.stats[a, 2 + ax], seg.stats[b, ax] + seg.stats[b, 2 + ax])
+        seen = bare_between(f, seg.mu, seg.sd, box, ax, int(lab[a]), (max(int(lo_), p0 - 30), min(int(hi_), p1 + 31)))
+        if seen > 0 and f.marks is not None and edge_beside(seg.tiles, f.metal, f.marks, a, b, box, ax) >= EDGE_SEEN \
+                and not narrows(seg.stats, f.metal, depth, f.marks, a, b, box, ax):
+            if w < min_gate_metal or e - s >= LONGEST_GATE or covered(f.metal, box, ax) < 0.5:
+                continue                                     # two regions side by side, with their outlines in between
+            # Two strips, and metal as wide as a gate over the way between them.
+            z, why, sure, seen = -0.7, "outlines beside the metal part the strips on both sides of it", True, 0
+        if seen:
+            z, why, sure = 0.95 * seen, "bare field between the diffusions" if seen < 0 else "diffusion goes on beside the metal", True
+        if e - s < min_gate_gap and w < min_gate_metal:      # design rule: too narrow to cover a channel
+            z, why, sure = max(z, 0.9), "metal narrower than minimum gate length", False
+        elif z <= 0 and seen >= 0 and f.marks is not None and w >= min_gate_metal and _bends(seg.tiles, f.metal, box, ax, a, b):
+            z, why, sure = max(z, 0.9), TURNS, False
+        if z > 0 and f.marks is not None and covered(f.metal, box, ax) < 0.5 \
+                and edge_beside(seg.tiles, f.metal, f.marks, a, b, box, ax) >= EDGE_WITHOUT_METAL:
+            continue
+        if z > 0 and e - s < LONGEST_GATE and side_by_side(seg.tiles, lab, box, ax, lab[a]):
+            continue
+        if z > 0 and w <= 24 and faint_marks is not None and two_islands(seg.tiles, lab, seg.stats, faint_marks, f.metal, a, b, box, ax):
+            continue
+        if z > 0 and w >= 25 and f.marks is not None and ends_at_metal(f.marks, f.metal, seg.tiles, lab, box, ax):
+            continue
+        tip = any(q == "end" and v is not None and v > TIP_FROM for q, v in zip(ends, opened))
+        site = Site("", c, a, b, tuple(map(int, box)), ax, (l, h), (lo, ho), 0.0, why=why, wrapped=1.0 in opened, tip=tip)
+        judged[g].append((site, z, 2 if sure else 1 if votes else 0, p1 - p0 + 1))
+    sites, same, slivers = [], [], []
+    behind = _behind_cracks(r, lab, seg.stats) if f.marks is not None else {}
+    for q in judged.values():
+        # Pieces of one place are read alike: by those that show it best, the wide ones counting more.
+        top = max(k for _, _, k, _ in q)
+        n = sum(w for _, _, k, w in q if k == top)
+        z = sum(z * w for _, z, k, w in q if k == top) / n
+        s = max((t for t in q if t[2] == top), key=lambda t: t[3])[0]
+        s.kind = "cross" if z > 0 else "gate"
+        parts = [t[0] for t in q]
+        if s.kind == "gate" and not (cover_rule and f.marks is not None and _below(seg.tiles, ml, s, min_gate_metal)) \
+                and all(_sliver(seg.stats, tconf, t, min_terminal, behind=behind) for t in parts):
+            slivers.append(s)                                # a sliver is no source or drain
+            s.conf = 0.5
+            continue
+        s.conf = float((0.5 + 0.5 * abs(z)) * min(tconf[s.a], tconf[s.b]))
+        if len(parts) > 1:
+            s.why += f"; seen in {len(parts)} pieces"
+            same += [(s.a, t.a) for t in parts if t.a != s.a] + [(s.b, t.b) for t in parts if t.b != s.b]
+            s.box = tuple(f_(t.box[k] for t in parts) for k, f_ in enumerate((min, min, max, max)))
+        sites.append(s)
+    _vote_twins(sites, f.metal, lab)
+    if cover_rule and f.marks is not None:                   # scratched metal is narrower than it was drawn
+        thin = [s for s in sites if s.kind == "gate" and 8 <= _width(ml, s) < min_gate_metal - 1]
+        soft = cv2.GaussianBlur(f.marks.astype(np.float32), (0, 0), 1) if thin else None
+        for s in thin:
+            if beside_only(seg.stats, s):
+                continue                                     # ``thin`` sites that stay gates are dropped
+            if _below(seg.tiles, ml, s, min_gate_metal):
+                s.kind, s.conf, s.why = "cross", 0.9, "thin wire over one strip: both sides are in line"
+            elif _edges_on(seg.tiles, ml, s, f.metal, f.marks, soft, depth):
+                s.kind, s.conf, s.why = "cross", 0.85, "thin wire over one strip: both its edges show on the metal and no line across"
+        sites = [s for s in sites if s.kind == "cross" or not any(s is t for t in thin)]
+    if f.marks is not None:
+        sites = _one_reading(_one_channel(sites), r, lab)
+    # Metal that ends inside one diffusion tile: the tile wraps around it.
+    for i in np.flatnonzero(base & (r.a == r.b) & is_d[r.a]):
+        ax, s, e, p0, p1 = (int(v[i]) for v in (r.axis, r.s, r.e, r.p0, r.p1))
+        box = (p0, s, p1 + 1, e + 1) if ax == 0 else (s, p0, e + 1, p1 + 1)
+        sub = ml[box[1]:box[3], box[0]:box[2]]
+        sub = sub[sub > 0]
+        if len(sub):
+            sites.append(Site("end", int(np.bincount(sub).argmax()), int(r.a[i]), int(r.a[i]), tuple(map(int, box)),
+                              ax, (0, 0), (False, False), float(tconf[r.a[i]]), 0.95, "metal ends inside diffusion"))
+    sites += find_covers(f, seg, ml, sites, thr)
+    sites += find_tips(f, seg, ml, sites)
+    for w, n in passages(seg, f.metal, f.marks, longer=LONGEST_GATE, narrow=min_gate_metal):
+        x, y = (w.box[0] + w.box[2]) // 2, (w.box[1] + w.box[3]) // 2
+        if ml[y, x]:
+            sites.append(Site("cross", int(ml[y, x]), w.a, w.b, w.box, w.axis, (0, 0), (False, False), 0.8, plain=True,
+                              why=f"goes on below a wire that runs along it: no outline in between in {n} copies of the cell"))
+    rails, windows = {}, seg.windows
+    if len(windows):
+        windows = windows[~strip_edges(windows, seg.tiles, lab, seg.stats)]
+        rails = find_supplies(windows, seg.tiles, lab, ml)
+        lines = f.ridge if f.marks is None else f.marks
+        sites = reread(sites, rails, windows, lab, ml, f.metal, lines)
+        if f.marks is not None:                              # below a supply line a sliver is a strip that dirt has cut up
+            sites += [s for s in reread(slivers, rails, windows, lab, ml, f.metal, lines) if s.kind == "cross"]
+    if f.marks is not None:
+        same += one_piece(seg.tiles, lab, f.metal, f.marks)
+        aslant, wrong = slanted(seg.tiles, lab, f.metal, sites)
+        sites = [s for s in sites if not any(s is q for q in wrong)]
+        for m, a, b, box, ax, d in aslant:
+            sites.append(Site("cross", m, a, b, box, ax, (0, 0), (False, False), 0.85, plain=True,
+                              why=f"rule: one of a row of strips that all shift sideways below this wire, here by {abs(d):.0f} px, paired in order"))
+        for m, a, b, box, ax in staggered_gates(seg.tiles, lab, f.metal, ml, sites):
+            sites.append(Site("gate", m, a, b, box, ax, (0, 0), (False, False), 0.8,
+                              why="rule: metal between two strips that it covers in turn, arriving over one and leaving over the other"))
+        for m, a, b, box, ax, note in plate_gates(seg.tiles, lab, f.metal, ml, sites):
+            sites.append(Site("gate", m, a, b, box, ax, (0, 0), (False, False), 0.7, why=note, plain=True))
+        for m, a, b, box, ax, length, note in folded_loads(seg.tiles, lab, f.metal, ml, sites):
+            sites.append(Site("gate", m, a, b, box, ax, (0, 0), (False, False), 0.7, why=note, plain=True, length=length))
+    return Raw(ml, ms, sites, find_ties(f, seg, ml, ms, sites), thr, [], vals, same, rails, fed(windows, seg, ml) if window_links else [],
+               hooked(seg, f.metal, ml, sites) if f.marks is not None else [])
+
+
+def _bends(tiles, metal, box, axis, a, b, *, wire=16, rim=14, least=10, few=8, share=0.33, pad=8):
+    """Is it a wire that crosses the strip and turns there? It is as narrow as a wire on part of the way then.
+
+    Between two strips on both sides of a gate there is more room than the outlines need (``rim``), even at its neck.
+    Less of the way is enough (``few``) where the metal is hardly wider than a wire anywhere: that is no gate's neck.
+    """
+    x0, y0, x1, y1 = box
+    q = (slice(max(y0 - pad, 0), y1 + pad), slice(x0, x1)) if axis == 0 else (slice(y0, y1), slice(max(x0 - pad, 0), x1 + pad))
+    t, m = (tiles[q], metal[q]) if axis == 0 else (tiles[q].T, metal[q].T)
+    on_a, on_b = t == a, t == b
+    both = on_a.any(0) & on_b.any(0)
+    gap = np.argmax(on_b, 0) - (len(t) - np.argmax(on_a[::-1], 0))
+    wide = (m > 0).sum(0)
+    ok = both & (wide > 0) & (wide < wire) & (gap > 0) & (gap - wide <= rim)
+    longest = max((len(v) for v in "".join("x" if v else " " for v in ok).split()), default=0)
+    slim = (wide > 0).any() and (wide[wide > 0] < wire + 2).mean() >= 0.9
+    return longest >= max(few if slim else least, share * both.sum())
+
+
+def _one_reading(sites, r, lab, *, crack=9, beside=10):
+    """Take a crossing into the gate beside it if one metal has both between the same two strips.
+
+    If the strip went on below the metal, both strips would be one and the gate beside it no transistor.
+    Such pairs come from dirt that parts the end of one strip, so that the end of the channel is judged
+    on its own: there the metal narrows to a wire, and the edges of the neck look like those of a strip.
+    """
+    piece = {}
+
+    def find(t):
+        while piece.get(t, t) != t:
+            t = piece[t]
+        return t
+    for i in np.flatnonzero((r.metal <= 1) & (r.e - r.s <= crack) & (r.length >= 4) & (r.a != r.b) & (lab[r.a] == lab[r.b]) & DIFF[lab[r.a]]):
+        piece[find(int(r.a[i]))] = find(int(r.b[i]))
+    groups, gone = defaultdict(list), set()
+    for s in sites:
+        if s.kind in ("gate", "cross") and s.a != s.b:
+            groups[s.metal, s.axis, find(s.a), find(s.b)].append(s)
+    for (_, axis, _, _), q in groups.items():
+        k = axis                                             # the channel runs along x for a vertical strip
+        gates = [s for s in q if s.kind == "gate"]
+        for c in q:
+            for g in gates if c.kind == "cross" else ():
+                apart = max(c.box[k] - g.box[k + 2], g.box[k] - c.box[k + 2])
+                level = min(c.box[3 - k], g.box[3 - k]) - max(c.box[1 - k], g.box[1 - k])
+                if apart <= beside and level >= 8 and id(c) not in gone:
+                    g.box = tuple(f(u, v) for f, u, v in zip((min, min, max, max), g.box, c.box))
+                    g.why += "; its end behind a crack in the strip is part of it"
+                    gone.add(id(c))
+    return [s for s in sites if id(s) not in gone]
+
+
+def _one_channel(sites):
+    """Join two gate sites that are one channel: a wire crosses the strip on one side of it and hides the middle."""
+    cross = {(s.metal, *sorted((s.a, s.b))): s for s in sites if s.kind == "cross"}
+    side, gone = defaultdict(list), set()
+    for s in sites:
+        if s.kind == "gate":
+            side[s.metal, s.axis, 0, s.a].append((s, s.b))
+            side[s.metal, s.axis, 1, s.b].append((s, s.a))
+    for (m, axis, _, _), q in side.items():
+        k = axis                                             # the channel runs along x for a vertical strip
+        q = sorted(q, key=lambda v: v[0].box[k])
+        for (s, t), (s2, t2) in zip(q, q[1:]):
+            c = cross.get((m, *sorted((t, t2)))) if t != t2 else None
+            if c is None or c.axis == axis or id(s) in gone or not (s.box[k + 2] - 3 <= c.box[k] and c.box[k + 2] <= s2.box[k] + 3):
+                continue
+            s2.box = tuple(f(u, v) for f, u, v in zip((min, min, max, max), s.box, s2.box))
+            s2.conf = max(s.conf, s2.conf)
+            s2.why += "; goes on below the wire that crosses the strip beside it"
+            gone.add(id(s))
+    return [s for s in sites if id(s) not in gone]
+
+
+def in_line(tiles, s, wire, ml=None, *, slack=5, halo=11, near=10):
+    """Do the diffusions on both sides of a thin wire have their sides in line, as one strip has?
+
+    ``halo`` is how far the tiles stay away from metal and outlines. A wider gap may hide field.
+    Metal beside one of them (``ml``) hides its rim: there one side in line is enough, the other may lie ``halo`` px off.
+    """
+    x0, y0, x1, y1 = s.box if s.axis == 0 else (s.box[1], s.box[0], s.box[3], s.box[2])
+    if y1 - y0 > wire + 2 * halo:
+        return False
+    T = tiles if s.axis == 0 else tiles.T
+    a = np.flatnonzero((T[max(y0 - near, 0):y0] == s.a).any(0))
+    b = np.flatnonzero((T[y1:y1 + near] == s.b).any(0))
+    if not len(a) or not len(b):
+        return False
+    off = [abs(int(a[0] - b[0])), abs(int(a[-1] - b[-1]))]
+    if ml is not None and min(off) <= slack < max(off) <= halo:
+        M, low = ml if s.axis == 0 else ml.T, off[0] > off[1]
+        k = max(a[0], b[0]) if low else min(a[-1], b[-1])                                      # the rim that lies further in
+        r = slice(y1, y1 + near) if k == (b[0] if low else b[-1]) else slice(max(y0 - near, 0), y0)
+        side = M[r, max(k - halo - 2, 0):k] if low else M[r, k + 1:k + halo + 3]
+        return bool((side > 0).any(1).mean() > 0.6)
+    return max(off) <= slack
+
+
+def widen(tiles, stats, lab, ml, s, *, reach=60, behind=14, thin=8, cover=0.6, slit=28):
+    """The box of gate ``s``, extended to where the same channel goes on beside it.
+
+    Next to metal a region can be cut in two, or a sliver of it read as something else, because
+    of the shade the metal throws. The channel is one if the metal covers it and the regions on
+    both sides are the same, or pieces of the same strip. One side is enough where nothing can be
+    told on the other: the same wire covers it, or it is a slit of less than ``slit`` px between two wires.
+    """
+    v = s.axis == 0
+    T, M = (tiles, ml) if v else (tiles.T, ml.T)
+    x0, y0, x1, y1 = s.box if v else (s.box[1], s.box[0], s.box[3], s.box[2])
+    top, across, thick = (1, 0, 3) if v else (0, 1, 2)
+
+    def piece(t, of):                                        # another piece of the strip ``of``?
+        a, b = stats[t], stats[of]
+        gap = max(a[across], b[across]) - min(a[across] + a[5 - thick], b[across] + b[5 - thick])
+        crumb = min(a[4], b[4]) < 250                        # what dirt left of the strip has no straight side
+        return lab[t] == lab[of] and gap <= 5 and abs(int(a[top]) - int(b[top])) <= (12 if crumb else 4)
+
+    def shows(line, of):                                     # does the same strip lie on this side of the metal?
+        for t in line[line > 0]:
+            if t == of or piece(t, of):
+                return 1
+            if stats[t, thick] > thin:                       # a region of its own
+                return -1
+        return 0
+
+    def hidden(met):                                         # metal seen from the gate outwards
+        if (met[:behind] == s.metal).mean() > 0.9:
+            return True
+        free = np.flatnonzero(met == 0)
+        return len(free) > 0 and free[0] <= 5 and bool((met[free[0]:free[0] + slit] > 0).any())
+
+    def goes_on(p):
+        col = T[max(y0 - 3 - behind, 0):y1 + behind + 3, p]
+        k = y0 - max(y0 - 3 - behind, 0)
+        met = M[y0:y1, p]
+        if (met == s.metal).mean() < cover or (met[met > 0] != s.metal).any():
+            return False
+        one, two = shows(col[:k + 1][::-1], s.a), shows(col[len(col) - behind - 4:], s.b)
+        if one == two == 1:
+            return True
+        if one != 1 and two == 1:
+            return hidden(M[max(y0 - slit - 8, 0):y0 + 4, p][::-1]) or (None if one == 0 else False)
+        if two != 1 and one == 1:
+            return hidden(M[y1 - 4:y1 + slit + 8, p]) or (None if two == 0 else False)
+        return False
+
+    def further(p, way):                                     # beside metal a few columns show nothing on one side
+        for k in range(1, 11):
+            if not lo <= p + way * k < hi:
+                return None
+            if g := goes_on(p + way * k):
+                return p + way * k
+            if g is False and k >= 6:
+                return None
+        return None
+    lo, hi, p0, p1 = max(x0 - reach, 0), min(x1 + reach, T.shape[1]), x0, x1
+    while (p := further(p0, -1)) is not None:
+        p0 = p
+    while (p := further(p1 - 1, 1)) is not None:
+        p1 = p + 1
+    return (p0, y0, p1, y1) if v else (y0, p0, y1, p1)
+
+
+def _behind_cracks(r, lab, stats, *, crack=5, share=0.8, least=12):
+    """{(region, axis): widest region of the same class right behind a crack that runs along all of it}."""
+    out = {}
+    for i in np.flatnonzero((r.metal <= 1) & (r.e - r.s <= crack) & (r.length >= least) & (r.a != r.b) & (lab[r.a] == lab[r.b]) & DIFF[lab[r.a]].astype(bool)):
+        k = int(r.axis[i])
+        for t, o in ((int(r.a[i]), int(r.b[i])), (int(r.b[i]), int(r.a[i]))):
+            if r.length[i] >= share * stats[t, 2 + k]:
+                out[t, k] = max(out.get((t, k), 0), int(stats[o, 3 - k]))
+    return out
+
+
+def _sliver(stats, conf, s, least, *, long=20, thin=5, sure=0.9, behind=None):
+    """Is one side of gate ``s`` too thin to be a source or drain?
+
+    Between two wires only a slit of a strip can be seen. That is one if it runs along the
+    whole channel and its class is beyond doubt.
+    """
+    for t in (s.a, s.b):
+        across, along = stats[t, 3 - s.axis], stats[t, 2 + s.axis]
+        if across >= thin and (behind or {}).get((t, s.axis), 0) >= least:
+            continue                                         # dirt has split a strip along its edge
+        if across < least and not (across >= thin and along >= long and conf[t] >= sure and s.box[2 + s.axis] - s.box[s.axis] >= long):
+            return True
+    return False
+
+
+def _below(tiles, ml, s, min_gate_metal):
+    """Is this one strip that passes below a wire too thin for a gate?"""
+    w = _width(ml, s)
+    return 8 <= w < min_gate_metal - 1 and in_line(tiles, s, w, ml)
+
+
+def beside_only(stats, s, *, least=0.5):
+    """Do both strips of thin crossing ``s`` lie side by side for much wider than the crossing itself?
+
+    A strip that passes below a thin wire does so with its whole width. If the metal between both is thin on a
+    small part of their width only, they are two strips that end below wider metal, and the thin part is its rim.
+    """
+    ends = [(int(stats[t, s.axis]), int(stats[t, s.axis] + stats[t, 2 + s.axis])) for t in (s.a, s.b)]
+    common = min(q[1] for q in ends) - max(q[0] for q in ends)
+    return s.box[2 + s.axis] - s.box[s.axis] < least * common
+
+
+def _edges_on(tiles, ml, s, metal, marks, soft, depth, *, least=4.5):
+    """Do both edges of one strip show on the wire above it, and no line across? Then dirt may hide more of its sides than usual."""
+    v = edge_lines(soft, metal, s.box, s.axis)
+    return v is not None and v >= least and line_across(marks, depth, s.box, s.axis) <= UNSEEN \
+        and in_line(tiles, s, _width(ml, s) + 4, slack=11)
+
+
+def _width(ml, s):
+    """Median width of the metal between the two diffusions of a site, in px."""
+    m = ml[s.box[1]:s.box[3], s.box[0]:s.box[2]] == s.metal
+    return float(np.median(m.sum(0 if s.axis == 0 else 1))) if m.size else 0.0
+
+
+def find_covers(f: Features, seg: Segmentation, ml, sites, thr, *, reach=12, max_half=14.0, min_span=12, max_span=110, min_depth=16):
+    """Diffusion strips that end underneath a wire.
+
+    A channel needs diffusion on both sides and field never needs to touch metal, so
+    a strip whose full width runs into a narrow wire and does not come out again is a
+    contact. A strip that does so at gate-wide metal has lost its other half: ``lost``.
+    """
+    lab, conf = seg.label, seg.conf
+    is_d = DIFF[lab].astype(bool)
+    is_d[0] = False
+    dt = cv2.distanceTransform(f.metal, cv2.DIST_L2, 3)
+    inside = tips = None
+    if f.marks is not None:
+        inside = np.where(dt >= 4, f.marks, 0)               # a bend of the wire is no outline of a strip
+        tips = np.array([(x, y, ml[y, x]) for x, y in wire_ends(f.metal, widest=2 * max_half) if ml[y, x]]).reshape(-1, 3)
+    known, taken = defaultdict(list), defaultdict(list)
+    drains = {t for s in sites if s.kind == "gate" for t in (s.a, s.b)} if f.marks is not None else set()
+    for s in sites:
+        known[s.a, s.metal].append(s.box)
+        known[s.b, s.metal].append(s.box)
+        taken[s.metal].append(s.box)
+    # Only diffusion pixels close to metal can start a strip end.
+    pts = cv2.findNonZero(((f.dist <= reach + 1) & (f.dist > 0)).astype(np.uint8) & is_d.astype(np.uint8)[seg.tiles])
+    out = []
+    if pts is None:
+        return out
+    px, py = pts.reshape(-1, 2).T.astype(np.int64)
+    for axis in (0, 1):
+        T, M, D = (seg.tiles, ml, dt) if axis == 0 else (seg.tiles.T, ml.T, dt.T)
+        H = T.shape[0]
+        ay, ax_ = (py, px) if axis == 0 else (px, py)
+        for sg in (1, -1):
+            edge = T[np.clip(ay + sg, 0, H - 1), ax_] == 0
+            y, x = ay[edge], ax_[edge]
+            t, m, dist = T[y, x], np.zeros(len(y), np.int64), np.zeros(len(y), int)
+            live = np.ones(len(y), bool)
+            for k in range(1, reach + 1):
+                yy = np.clip(y + sg * k, 0, H - 1)
+                live &= T[yy, x] == 0
+                hit = live & (M[yy, x] > 0)
+                m[hit], dist[hit] = M[yy, x][hit], k
+                live &= ~hit
+            sel = m > 0
+            y, x, t, m, dist = (v[sel] for v in (y, x, t, m, dist))
+            if not len(y):
+                continue
+            o = np.lexsort((x, m, t))
+            y, x, t, m, dist = (v[o] for v in (y, x, t, m, dist))
+            brk = np.r_[True, (t[1:] != t[:-1]) | (m[1:] != m[:-1]) | (np.diff(x) > 6) | (np.abs(np.diff(y)) > 12)]
+            st = np.flatnonzero(brk)
+            en = np.r_[st[1:], len(y)] - 1
+            for i, j in zip(st, en):
+                x0, x1 = int(x[i]), int(x[j])
+                if not min_span <= x1 - x0 + 1 <= max_span:
+                    continue
+                c = (i + j) // 2
+                yb = int(np.median(y[i:j + 1]))
+                # the wire must take the strip's whole width at that end
+                row = T[min(max(yb - sg * 10, 0), H - 1), max(x0 - 60, 0):x1 + 60] == t[c]
+                if row.sum() > 1.35 * (x1 - x0 + 1) + 6:
+                    continue
+                ys = np.clip(yb + sg * np.arange(1, 45), 0, H - 1)
+                half = float(D[min(ys[0], ys[29]):max(ys[0], ys[29]) + 1, x0:x1 + 1].max())
+                run = int(np.argmin(np.r_[M[ys, (x0 + x1) // 2] == m[c], False][dist[c]:])) or 1
+                y0, y1 = sorted((yb + sg * 2, yb + sg * (int(dist[c]) + min(run, 30))))
+                box = (x0, y0, x1 + 1, y1 + 1) if axis == 0 else (y0, x0, y1 + 1, x1 + 1)
+                seen_px = seg.stats[t[c], 3 if axis == 0 else 2]
+                if seen_px < min_depth and not (seen_px >= 8 and int(t[c]) in drains):      # a scrap between two wires is no strip
+                    continue
+                if any(box[0] < b[2] + 6 and b[0] < box[2] + 6 and box[1] < b[3] + 6 and b[1] < box[3] + 6
+                       for b in known[int(t[c]), int(m[c])]):
+                    continue
+                # One spot of metal is either a gate, a crossing or a strip-end contact.
+                if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in taken[int(m[c])]):
+                    continue
+                # Side outlines must run on below the metal; if the strip closed before it, they stop.
+                probe = T[min(max(yb - sg * 5, 0), H - 1), max(x0 - 60, 0):x1 + 60] == t[c]
+                at = np.flatnonzero(probe) + max(x0 - 60, 0)
+                xl, xr = (int(at[0]), int(at[-1])) if len(at) else (x0, x1)
+                ym = yb + sg * int(dist[c])
+                on_, off_ = (tuple(sorted((u, v))) for u, v in ((ym + sg * 2, ym + sg * 13), (yb - sg * 12, yb - sg)))
+                side = [_peak(f.ridge, axis, on_, w) / max(_peak(f.ridge, axis, off_, w), 12.0)
+                        for w in ((xl - 8, xl + 1), (xr, xr + 9))]
+                cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+                stops = inside is not None and ((tips[:, 2] == m[c]) & (np.abs(tips[:, 0] - cx) < 45) & (np.abs(tips[:, 1] - cy) < 45)).any()
+                seen = float(np.mean([np.tanh((v - thr) / (0.35 * thr)) for v in side])) > 0.2
+                if stops:
+                    # Metal ends only where it has something to do, so here a faint outline will do.
+                    deep = tuple(sorted((ym + sg * 5, ym + sg * min(run - 4, 16))))
+                    side = [max(v, _line_below(inside, axis, deep, w, (xl + 4, xr - 3))) for v, w in zip(side, ((xl - 8, xl + 1), (xr, xr + 9)))]
+                z = float(np.mean([np.tanh((v - thr) / (0.35 * thr)) for v in side]))
+                if z <= 0.2:
+                    continue
+                # Both outlines come out again on the far side: the strip only passes below.
+                yf = yb + sg * (int(dist[c]) + run)
+                if run < len(ys) - 14:
+                    span = tuple(sorted((yf + sg * 3, yf + sg * 14)))
+                    past = [_peak(f.ridge, axis, span, w) / max(_peak(f.ridge, axis, off_, w), 12.0) for w in ((xl - 6, xl), (xr + 1, xr + 7))]
+                    if f.marks is not None and not stops:
+                        ground = f.metal[tuple(slice(*q) for q in ((span, (xl - 8, xr + 9)) if axis == 0 else ((xl - 8, xr + 9), span)))]
+                        if not ground.any():
+                            past = [max(v, _line_below(f.marks, axis, span, w, (xl + 4, xr - 3))) for v, w in zip(past, ((xl - 6, xl + 1), (xr, xr + 7)))]
+                    if min(past) > 0.7:
+                        continue
+                q = float(conf[t[c]]) * (0.5 + 0.5 * z) * (1.0 if seen else 0.7)
+                other = _behind(T[min(max(yf + sg * 4, 0), H - 1), x0:x1 + 1], lab, int(t[c])) if 8 <= run < 18 and not stops else 0
+                if other:
+                    out.append(Site("cross", int(m[c]), *((int(t[c]), other) if sg > 0 else (other, int(t[c]))), tuple(map(int, box)), axis, tuple(side), (False, False),
+                                    min(q, 0.85), why="diffusion of the same type goes on behind the wire"))
+                    continue
+                kind, why = ("cover", "diffusion ends under a wire") if half <= max_half else \
+                            ("lost", "gate-wide metal with diffusion on one side only")
+                out.append(Site(kind, int(m[c]), int(t[c]), int(t[c]), tuple(map(int, box)), axis,
+                                tuple(side), (False, False), q, why=why, tip=bool(stops)))
+    return out
+
+
+def _behind(row, lab, t, *, least=8):
+    """The region of the type of ``t`` that ``row``, a line just behind a wire, meets on at least so many pixels; 0 if there is none."""
+    ids, n = np.unique(row[row > 0], return_counts=True)
+    same = [(int(k), int(i)) for i, k in zip(ids, n) if k >= least and i != t and lab[i] == lab[t]]
+    return max(same)[1] if same else 0
+
+
+def find_tips(f: Features, seg: Segmentation, ml, sites, *, reach=12):
+    """Wire ends pointing straight into diffusion: a wire stops there only to contact it."""
+    lab, conf = seg.label, seg.conf
+    H, W = f.metal.shape
+    views = [(lambda a: a, lambda x, y: (x, y)), (lambda a: a[:, ::-1], lambda x, y: (W - 1 - x, y)),
+             (lambda a: a.T, lambda x, y: (y, x)), (lambda a: a.T[:, ::-1], lambda x, y: (y, H - 1 - x))]
+    taken = defaultdict(list)
+    for s in sites:
+        taken[s.metal].append(s.box)
+
+    def scan(k):
+        view, back = views[k]
+        M, T, out = np.ascontiguousarray(view(f.metal)), view(seg.tiles), []
+        for x, y0, y1 in _tips(M, wmin=7, wmax=26):
+            w = T[y0 + 1:y1, x + 1:x + reach + 6]
+            if w.shape[1] < reach or w.shape[0] < 4:
+                continue
+            first = np.where(w.any(1), (w > 0).argmax(1), 99)
+            if np.median(first) > reach:
+                continue
+            t = w[np.arange(len(w)), np.minimum(first, w.shape[1] - 1)]
+            c = int(np.bincount(t[t > 0]).argmax())
+            if DIFF[lab[c]] and (t == c).mean() > 0.7:
+                (ax, ay), (bx, by) = back(x - 14, y0), back(x + 4, y1)
+                out.append((c, (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)), k // 2))
+        return out
+    with ThreadPoolExecutor(4) as ex:
+        found = [q for r in ex.map(scan, range(4)) for q in r]
+    out = []
+    for t, b, ax in found:
+        sub = ml[b[1]:b[3] + 1, b[0]:b[2] + 1]
+        sub = sub[sub > 0]
+        if not len(sub):
+            continue
+        m = int(np.bincount(sub).argmax())
+        if any(b[0] < q[2] and q[0] < b[2] and b[1] < q[3] and q[1] < b[3] for q in taken[m]):
+            continue
+        out.append(Site("end", m, t, t, tuple(map(int, b)), ax, (0, 0), (False, False), float(conf[t]) * 0.9,
+                        why="wire end points into diffusion"))
+    return out
+
+
+def find_ties(f: Features, seg: Segmentation, ml, ms, sites=(), *, long_px=(24, 75), short_px=(8, 26), longest=1000):
+    """Isolated metal bars beside a diffusion: source-to-body straps, i.e. supply pins.
+
+    The shortest are drawn 26 px long and come out at 24 to 28 (docs/BENCHMARKS.md).
+    """
+    w, h, a = ms[:, 2], ms[:, 3], ms[:, 4]
+    lng, sht = np.maximum(w, h), np.minimum(w, h)
+    ok = (lng >= long_px[0]) & (lng <= long_px[1]) & (sht >= short_px[0]) & (sht <= short_px[1]) & (a > 0.7 * w * h)
+    ok &= (lng >= long_px[0] + 2) | (lng >= 1.5 * sht)       # shorter and nearly square: a scrap of something else
+    out = []
+    lab, conf = seg.label, seg.conf
+    channel = {s.metal for s in sites if s.kind == "gate" and s.conf > 0.7}
+    for m in np.flatnonzero(ok[1:]) + 1:
+        if m in channel:                       # the stump of a broken gate, not a strap
+            continue
+        x, y, ww, hh = (int(v) for v in ms[m, :4])
+        ax, (s, e), (p0, p1) = (0, (y, y + hh), (x, x + ww - 1)) if ww > hh else (1, (x, x + ww), (y, y + hh - 1))
+        if sum(_goes_on(f.ridge, ax, s, e, q, side) for side, q in ((-1, p0), (1, p1))) == 2:
+            continue                           # a scrap of a broken wire: its edges carry on both ways
+        p = 11
+        win = seg.tiles[max(y - p, 0):y + hh + p, max(x - p, 0):x + ww + p]
+        t, c = np.unique(win[win > 0], return_counts=True)
+        k = DIFF[lab[t]].astype(bool)
+        if k.any():
+            t, c = t[k], c[k]
+            # A strap serves one body: never let it join p+ and n+ (that would short the rails).
+            kind = max((PD, ND), key=lambda q: (c * conf[t])[lab[t] == q].sum())
+            t, c = t[lab[t] == kind], c[lab[t] == kind]
+            o = np.argsort(-c)
+            for j in o[: 1 + int(len(o) > 1 and c[o[1]] > 0.4 * c[o[0]])]:
+                out.append((int(m), int(t[j]), float(conf[t[j]])))
+            if f.marks is not None:
+                got = {k for i, k, _ in out if i == m}
+                out += [(int(m), k, float(conf[k])) for k in crumbs_at((x, y, ww, hh), seg.tiles, lab, kind, seg.stats) if k not in got]
+    for m in np.flatnonzero((lng > long_px[1]) & (lng <= longest) & (sht >= short_px[0]) & (sht <= short_px[1]) & (a > 0.5 * w * h)):   # a slot in it bulges
+        if m and m not in channel:
+            out += [(int(m), t, float(conf[t])) for t in _strap(seg.tiles, lab, [int(v) for v in ms[m, :4]])]
+    return out
+
+
+def _strap(tiles, lab, bar, *, reach=22, share=0.7, body_share=0.6, least=0.4):
+    """Diffusion regions that a long metal bar ties to the body below them, if it is such a strap.
+
+    A strap lies on the edge of a source: diffusion all along one side, the body it sits in all
+    along the other. A wire of that length passes by both kinds on either side. Dirt may hide
+    a part of either side: the shares are meant of what can be read, and that has to be ``least``.
+    """
+    x, y, w, h = bar
+    T, (u, v, n, t) = (tiles, (x, y, w, h)) if w >= h else (tiles.T, (y, x, h, w))
+    sides = []
+    for r in (np.arange(v - 5, v - reach, -1), np.arange(v + t + 4, v + t + reach - 1)):
+        r = r[(r >= 0) & (r < len(T))]
+        if not len(r):
+            return []
+        q = T[r][:, u + 2:u + n - 2]
+        sides.append(q[(q > 0).argmax(0), np.arange(q.shape[1])])
+    for d, body in ((PD, NF), (ND, PF)):
+        for a, b in (sides, sides[::-1]):
+            on, off = (lab[a] == d) & (a > 0), (lab[b] == body) & (b > 0)
+            if min((a > 0).mean(), (b > 0).mean()) >= least and on.sum() >= share * (a > 0).sum() and off.sum() >= body_share * (b > 0).sum():
+                return [int(k) for k, c in zip(*np.unique(a[on], return_counts=True)) if c >= 8]
+    return []

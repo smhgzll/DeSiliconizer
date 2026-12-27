@@ -1,0 +1,168 @@
+# Architecture
+
+Written for developers who want to change or extend DeSiliconizer.
+
+## Pipeline
+
+`pipeline.run(project)` does all analysis; `output.write_all(result)` writes files and runs the checks.
+
+| Step | Module | Result |
+|---|---|---|
+| Photographs | `imaging/enhance.py`, `register.py` | Dark photographs brightened, further ones aligned by their metal pattern |
+| Features | `imaging/features.py` | Metal mask with contact rings and bond balls, outline strength, distance to metal, Lab colours |
+| Repair | `segmentation/repair.py` | Scratched wires bridged where their outline is still visible |
+| Regions | `segmentation/tiles.py` | Areas bounded by outlines and metal, and what faces what |
+| Classes | `segmentation/metalgate.py`, `fusion.py` | One of four classes per region |
+| Proven places | `segmentation/contacts.py`, `outlines.py` | Contacts plain to see, and what kind of outline each one is |
+| Sites | `extract/metalgate.py` | Gates, crossings, contacts, supply straps |
+| Unusual gates | `extract/plates.py`, `staggered.py` | Gates below wide plates, and gates whose wire covers one strip after the other |
+| Equal cells | `extract/repeat.py`, `alike.py`, `recurring.py`, `consensus.py` | Copies of a cell, or places with the same metal, vote on unclear places and regions |
+| Broken strips | `extract/cracked.py`, `slanted.py`, `bridged.py`, `faint.py`, `between.py`, `eaten.py`, `buried.py` | Strips that dirt parts or narrows, that shift below a wire, or whose outline is faint |
+| Corrected regions | `segmentation/halves.py`, `boxes.py`, `patch.py` | Regions that hold two, and diffusion whose outline was missed round a contact |
+| What the netlist asks for | `extract/drivers.py`, `hooks.py` | Missing halves of drivers and pass gates, strips that only pass below a wire, gate wires tied to a supply |
+| Loose ends | `extract/loose.py` | The contact that was missed at a transistor end that leads nowhere |
+| Second look | `extract/polarity.py`, `reconsider.py`, `underpass.py`, `lengthwise.py` | Regions read the other way, and strips followed below metal |
+| Nets | `extract/connect.py` | The `Design`: transistors, nets, issues |
+| Logic | `recon/` | Gates, latches, flip-flops, blocks, `LogicModel` |
+| Files | `backends/` | SPICE, Verilog, GDS, schematic, browser simulation, FPGA project, report |
+
+`segmentation/fusion.py` minimises the energy of a graph whose nodes are regions. Colours give each region a
+preference; outlines, alignment and equal cells tie neighbours together. The minimum is found by graph cuts.
+
+## Principles
+
+1. **Never guess silently.** A place that cannot be read becomes an `Issue`. A net without a driver becomes a
+   module input with a reason.
+2. **Evidence stays attached.** `ir/model.py` gives every item a source, a confidence and a note.
+3. **The representation knows no HDL.** Backends only see `Design` and `LogicModel`.
+4. **A missing ROM transistor is data.** Copies may only repair a place where traces of removed metal are visible.
+5. **No chip-specific knowledge in the package.** What is known about the UM66T lives in `projects/` and
+   `benchmarks/`, and is used for calibration and scoring.
+
+## The hard part of this process
+
+With metal gates, wires and gates are the same metal, so a wire over diffusion is either a transistor or just
+a crossing. The outline of the diffusion decides: at a crossing it continues as a faint seam on the metal, at a
+gate the diffusion stops at the edge. See `extract/metalgate.py`.
+
+Close to metal, the colours of substrate and n+ are nearly equal, and so are those of p-well and p+. A block
+can therefore look consistent with all classes swapped. `doubtful_blocks` finds such blocks. `extract/polarity.py`
+extracts them both ways and decides only if transistors and used wire ends both clearly favour one reading.
+
+Dirt splits strips into pieces. `_pieces` joins places below one metal if no outline runs between them, and
+`_vote_twins` reads a doubtful place like the many others with the same metal around them.
+
+**Two dies of one layout** (`take_metal`): metal comes from one photograph, colours and outlines from the other.
+Where only the second die has metal, the first shows what lies below. If that is bare field, the site is a gate
+(`bare_between`). Beside the metal both answers count; below it only this one, because the channel of a
+scratched-off gate looks like diffusion. Contacts visible on the second die prove diffusion below them.
+
+**What a clean metal photograph adds.** These rules run only if there is a second photograph, because each needs
+undamaged metal. Their switches are in `[second_photo.*]` of the technology file, and
+[BENCHMARKS.md](BENCHMARKS.md) has the measurements behind the limits.
+
+- *Supply lines* have long contact windows at the edge of a well. The type of the well names the line.
+- *Contacts* that show as a ring or a slot in the clean photograph are taken as seen. A ring that only the scratched
+  photograph shows is dirt. A ring that fails one test but shows in both counts as a contact.
+- *No contact lies inside a channel.* It would short the gate to the diffusion.
+- *Metal narrower than `min_gate_metal`* is a wire, never a gate.
+- *Outlines below metal* part two strips. Where none is visible, a strip goes on below a thin wire (`UNSEEN`), and
+  where one runs from wall to wall, two strips below one gate stay apart (`_wall_to_wall`).
+- *Ways through* (`segmentation/metalgate.py: open_way`): an outline leaves no way from one region to the next, a speck
+  does. Two pieces of one class with a way between them in both photographs are one strip.
+- *Places with the same metal* (`alike.py`) nearly always have the same silicon below. They settle whether a wire is a
+  gate or a crossing, whether a crossing has a contact, and whether a gap in a strip is real (`bridged.py`).
+- *Rows of strips that end below one gate* are drains, so what lies behind the gate is their common source, also where
+  its outline is too faint to be found alone (`faint.py: common_strips`). It is marked as inferred.
+- *A driver with one half only* (`faint.py: other_half`): a strip of the net that ends below the gate of the half that
+  is there must be the drain of the other half. Its source is looked for behind that gate, at faint outlines.
+- *Strips below a supply line* (`bridged.py: below_supply`) go on behind it, also if dirt hides them there, as long as the
+  metal on both sides shows both edges of the strip.
+- *A half that was read with p and n exchanged* (`drivers.py: turned_halves`): beside the metal of a net with half a driver
+  lies a small region read as field, and in line with it the gate of the existing half and a strip of the missing kind.
+  If the colours hardly mind the other reading, it is taken, also if the channel is longer than the usual limit.
+- *A transistor that is the only one on both its nets* (`drivers.py: lone_passages`), one of which drives gates, is no
+  transistor: nothing would ever drive these gates. The strip passes below the wire.
+- *Gates that never switch* have two forms. Their wire ends in a contact on the bare body, with no outline round it, not even
+  a faint one (`connect.py: _taps`, `bare_round`). Or its only contact is the source of an inverter that the same wire
+  drives, which has to be a supply (`drivers.py: tied_options`). The second is marked as inferred.
+- *A gate wire that turns back* (`hooks.py`) around the source of its own transistor and ends across it on the bare body is
+  tied to the supply of that body. Marked as inferred.
+- *Strips that end on both sides of a wire* (`bridged.py: ends_at_wire`) do not cross below it. The metal shows no edges of a
+  strip there and an outline runs across. If both edges do show and nothing runs across, a thin wire has one strip below it
+  (`metalgate.py: _edges_on`).
+- *A strip that gets narrower on one side only* (`underpass.py: narrows`), below the metal of its own contact, is still one strip.
+- *A sliver behind a crack* in the outline (`metalgate.py: _behind_cracks`) belongs to the strip beside it.
+- *The two halves of a transmission gate* join the same two nets. If one end of one half has no contact, the other half says
+  where it belongs (`drivers.py: other_channels`).
+- *A drain that was read as field* (`drivers.py: swapped_drains`) is taken for one if the net has half a driver, the gate of the
+  existing half passes there, and the colours hardly mind.
+- *The odd one out* (`recurring.py`): if a region differs in kind from at least three others with the same metal around them,
+  and these agree, it is read like them. The metal is aligned first, as copies are drawn alike but photographed a little apart.
+- *A bond pad without a driver* is an input of the chip, also if a transistor that is always on holds it (`recon/logic.py`).
+- *A transistor end without any contact* (`loose.py`) serves no purpose. A weak ring on the only wire there is then
+  taken for the contact that was missed. Long contacts show as a slot instead of a ring (`slotted`).
+- *Colours between the same two wires* (`segmentation/slits.py`) are compared with each other, because metal shifts
+  every colour beside it by an amount that depends on the gap.
+- *Several contacts outvote one* (`connect.py: _outvoted`) if the one keeps them all out.
+- *Equal cells do not replace metal here.* If the clean photograph shows none, there is none.
+- *No line, no border* (`segmentation/metalgate.py: unparted`): strip and field of one type side by side with no outline between them in
+  either photograph are one. The region that costs less to change follows. `reconsider.py` may then find the gate beside it.
+- *Outlines beside a wide piece of metal* say that the strips on both sides are two, so the metal between them is a gate. This matters
+  where the first die has lost the metal: its channel looks like diffusion there.
+- *Regions follow their neighbours* (`Segmentation.relaxed`) once these were corrected by a later step.
+- *Breaks in strips* are closed before transistors are looked for (`bridged.py: mend`), as a strip in pieces has gates that look too narrow.
+- *Strips lost in the slit between two wires* (`between.py`), strips that dirt has narrowed (`eaten.py`) and long strips read as field
+  together with the ring around them (`buried.py`) are completed if both ends fit.
+- *What the copies of a cell agree on* pixel by pixel (`consensus.py`) replaces what dirt hides in one of them, but never a place in plain sight.
+- *Two regions read as one* are parted along a faint line that goes on as the edge of a strip behind the wires (`halves.py`).
+- *A contact with only field beside it* (`boxes.py`) shows that the outline of a diffusion was missed.
+- *Folded loads* (`plates.py: folded_loads`): two strips that end at a square plate tied to a supply are the ends of a long
+  narrow channel below it, a transistor that always conducts and serves as a resistor. Its length is estimated from the area of the plate.
+- *Wire ends* that show a mark within one diffusion have a contact (`loose.py`); ends flush with the far edge of a strip and without a rim do not
+  (`contacts.py: flush_ends`).
+- *Starved strips* (`connect.py: _starved`): if three or more transistors have no other feed and their strip ends
+  below a metal end, a contact is added there. It is marked `inferred`.
+
+## Logic that is not plain CMOS
+
+Old chips use circuits in which two paths fight for a moment and the better one wins, for example ripple counters
+with a reset. `recon/switch.py: by_strength` accepts this if one path passes its level well (n-channel for low,
+p-channel for high) and the other does not. Both simulators use the same rule.
+
+A net can also be held by a transistor that always conducts, but is so long that every other chain wins against it.
+`recon/switch.py: _ratioed` accepts this if the load holds at most 35 % of the pull against the weakest chain. The net then
+has a value in every case: that of the chain, or that of the load if none conducts. `Drive.load` names the transistor.
+
+Gates that feed each other form a latch. `LogicModel.feedback` picks a few gates that open all such loops, and the
+Verilog backend puts a register of the system clock behind them. Without it a simulation never ends once both
+sides of a latch are released together. `compare` treats that race as open, since the logic does not decide it.
+
+## Extending
+
+**Another process.** Add a file to `technologies/` that names an extractor, write the extractor so that it
+returns a `Design`, and select it in `pipeline.run`. Everything after `Design` can be reused.
+
+**Another output format.** Add a module to `backends/` and register it as described in `backends/__init__.py`.
+
+**The browser page.** `backends/chipsim.py` writes the data, `backends/chipsim_viewer/` is the page. `sim.js` repeats
+`verify/emulate.py` in JavaScript, and `tests/test_chipsim.py` runs both on the same circuits. Change them together.
+
+**The fast simulator.** `verify/fastsim.cpp` repeats `verify/emulate.py: SwitchSim` in C++ for runs over millions of clock edges.
+`verify/fast.py` compiles it on first use into `~/.cache/desiliconizer` and falls back to Python. `tests/test_fastsim.py`
+compares both. So there are three copies of the same rules, with `sim.js`; change them together.
+`sim.js` is the fastest of them: it splits the circuit into parts that share no channel, works out once what a part does in a state, and
+then follows links from state to state. The page needs that to play live: `player.js` runs it in a worker, 1/30 s at a time, and the page
+shows the state that belongs to the sound just heard. The browser tests in `tests/test_chipsim.py` compare both with Python. `verify/sound.py` turns the output into a WAV file.
+
+**Another FPGA board.** Board data is at the top of `backends/gowin.py`.
+
+## Tests
+
+```sh
+pytest -n 4
+```
+
+`synthdie/` draws dies with a known netlist, `verify/lvs.py` compares netlists, and `verify/emulate.py` runs bare
+transistors against the logic model. The simulator (`SwitchSim`) takes delays from the drawn transistor sizes, so
+that no result depends on how the nets are numbered. Tests that need an external program are skipped if it is missing.

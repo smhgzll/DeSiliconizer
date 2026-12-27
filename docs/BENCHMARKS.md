@@ -1,0 +1,282 @@
+# Benchmarks
+
+Measured on 2026-12-27 with version 0.1.0 on a 12-thread desktop CPU. To repeat:
+
+```sh
+python scripts/fetch_um66t.py
+python benchmarks/run.py --rom gist.txt --json result.json     # --rom is optional, see below
+```
+
+## Test dies with a known netlist
+
+`desiliconizer/synthdie` draws five small circuits in the style and colours of the UM66T photograph. The
+extracted netlist counts as exact only if it is isomorphic to the drawn one: same transistors, same
+connections. Seeds from 101 up were not looked at while the program was tuned.
+
+| Circuit | Exact netlists |
+|---|---|
+| Counter | 7 of 7 |
+| Gates | 5 of 7 |
+| Shift register | 5 of 7 |
+| Shift register with feedback (LFSR) | 4 of 7 |
+| **These four, as in earlier versions** | **21 of 28** |
+| Counter with a reset, added on 2026-12-26 | **1 of 7** |
+
+Each circuit is drawn seven times: at noise 2.5 to 6 without scratches, and with 3 and 10 random scratches.
+
+- **The counter with a reset is read badly.** In four of the six failures all 64 transistors are found, but a real
+  contact is dropped because nearly all similar cells have none there. At noise 4 and more its well is misread.
+
+**Limits.** These dies share their colours and drawing rules with the chip the program was developed on.
+They show how stable the program is, not how well it reads an unknown chip.
+
+## UM66T
+
+### One photograph
+
+A damaged die, 7915 x 7568 pixels (`projects/um66t`). "Assisted" is the same project with six manual
+corrections in one block whose polarity the program itself reports as doubtful. The region labels and these six
+corrections were read from the photograph by the AI assistant that wrote the program, not by a chip expert.
+
+| | Automatic | Assisted |
+|---|---|---|
+| Transistors | 1,145 PMOS, 725 NMOS | 1,173 PMOS, 708 NMOS |
+| Labelled regions, tuned set | 150 of 156 | 150 of 156 |
+| Labelled regions, validation set | 35 of 48 | 44 of 48 |
+| Melody ROM bits right | 338 of 384 | 338 of 384 |
+| Clock divider stages found (the chip has 9) | 8 | 8 |
+| Stages that divide by two on bare transistors | 8 | 8 |
+| Signal nets explained as logic | 27 % | 27 % |
+| Nets without any driver | 180 | 177 |
+
+- **No complete transistor reference exists for this chip**, so the transistor counts cannot be scored.
+- **The validation points are not an untouched test set.** They were looked at during development.
+- **ROM:** 19 gates are missing, 17 are not connected, 6 bits are wrong and 4 are connected to both sides.
+  Almost all of these lie in scratched rows and columns. The reference is Ken Shirriff's
+  [hand-read gist](https://gist.github.com/shirriff/b06676f3a909dec01a373cf7d1903611); it is only used for scoring.
+- **Six corrections** fix the labels of the doubtful block but do not raise the share of explained nets.
+
+### Two photographs of two dies
+
+`projects/um66t-19l` combines the photograph above with one of another die (mask TU3613F-019, UM66T19L, 3087 x
+2809 pixels). The second die has the same layout and undamaged metal, but all its bare surfaces have nearly
+the same colour. The metal is taken from the second die and the colours from the first. **The result is
+therefore not a reading of one single chip**: metal and ROM contents are those of the second die, while n and p
+areas are assumed to be equal on both.
+
+| | First photo alone | Both photos |
+|---|---|---|
+| Transistors | 1,145 PMOS, 725 NMOS | 950 PMOS, 751 NMOS |
+| Signal nets explained as logic | 27 % | **90 %** |
+| Nets without any driver | 180 | **6** |
+| Nets with half a driver | 168 | **19** |
+| Nets that can be tied to power and ground at once | 14 | 32 |
+| Flip-flops | 8 | 24 |
+| Divider stages that divide by two on bare transistors | 8 of 8 | 9 of 9 |
+| Stages of a second counter that do so (it has a reset) | not found | 5 of 5 |
+| Labelled regions, tuned and validation set | 150 of 156, 35 of 48 | 150 of 156, 45 of 48 |
+
+- **The chip plays its melody on bare transistors** (see below), but 34 nets are still open; see the [roadmap](ROADMAP.md).
+- **Five places are settled by what the circuit asks for** (`extract/drivers.py`, `connect.py: _taps`): a missing half of a
+  driver, a strip that only passes below a wire, two gates tied to the body and an option tied to VDD. Each rule was
+  made for one of these places and fits nowhere else on this chip but for one further tied gate, so there is no error rate for them.
+- **More nets than before can be tied to both rails** (32, before 16). Most of them are lines of the melody ROM and its neighbours, which
+  are charged first and read afterwards. The check looks at each net without regard to time, so it may well be wrong there. This is not confirmed.
+- **The tempo circuit needed nine more such rules, tone and rhythm about twenty** (listed below). They fit between one and six places each on the whole chip.
+  That is too few for error rates, and there is no second chip to test them on.
+- **An earlier version invented 14 transistors**, because the rule that replaces scratched-off metal also ran where the clean
+  photograph plainly shows none. It is off with two photographs.
+- **"Explained" is not "correct".** A net counts as explained if its transistors form a complete gate or storage node.
+  No reference exists that would show whether it is the right one.
+- **The second photo alone is not enough.** Resized and calibrated on its own it gave 127 transistors.
+- **The ROM holds another melody.** Only 212 of 384 bits equal the hand-read ones, about what chance gives. So
+  the bits were read twice: from the extracted circuit, and from the metal mask alone. All 384 agree. Both use the same mask, so this does not check the mask itself.
+- **This takes about eight minutes**, against about 35 seconds for one photograph.
+
+#### The chip reads its own melody ROM
+
+`benchmarks/um66t_readout.py` runs counter, address decoder, select gates, ROM and pull-downs together as bare
+transistors, steps through all addresses and compares the six outputs with the bits in the metal mask. It does so twice.
+
+| | Clock, precharge and resets from outside | Chip on its own |
+|---|---|---|
+| Driven from outside | counter clock, precharge, two resets | power-on pulse, oscillator clock |
+| Addresses reached | 64 of 64 | 64 of 64, in order |
+| Output bits equal to the metal mask | **384 of 384** | **384 of 384** |
+
+- **On its own** the chip clocks its tempo registers and makes the clock of the counter and the precharge pulse itself. The
+  oscillator is an analog circuit that a switch simulator cannot run, so its clock has to come from outside.
+- **After the last note it starts again**, after a pause of one sixteenth (code 000100, the first row of the ROM). An earlier version of
+  the extraction stopped there; it had errors in that part of the circuit.
+
+#### The chip plays "Für Elise"
+
+`benchmarks/um66t_melody.py` listens to the two output pads of the same run and compares the tones with the notes of the piece.
+
+| | Result |
+|---|---|
+| Tones | 63, then a pause and the start again |
+| Right pitch | **63 of 63**, at most 0.17 semitones off |
+| Right length | **63 of 63**, exactly 1, 3 or 4 sixteenths |
+
+- **Pitch and tempo as a whole are chosen by hand.** The frequency of the oscillator cannot be read from a photograph. A clock of
+  44,830 Hz makes the note with 136 half periods an E5 (659 Hz) and a sixteenth 0.34 s long. A faster clock raises both together.
+- **A real chip runs faster.** The article gives 64 kHz. At 65,536 Hz the melody would be 6.6 semitones higher and 1.46 times as fast.
+- **The rest is the chip's own work**: the order of the notes, their frequencies against each other, and their lengths. The
+  extraction knows no melody. A wrong transistor in the ROM, the tone register or the length counter would be heard.
+- **It does not check everything.** Parts that only hold a value, or that this melody does not use, can still be wrong.
+- **How it works**, from the netlist: the first four bits of a code select a column of the scale ROM. This is the start value of a
+  shift register with XNOR feedback, which runs from there to its end state; the count is the period of the tone. The last two
+  bits select one of the start values of a second such register of four bits, which counts the length.
+- **Four weak transistors pull the start lines of the length register low.** They are folded up below square plates and act as
+  resistors. Without them all notes were equally long. The program finds these four and no others (`plates.py: folded_loads`).
+
+#### The melody in the mask is "Für Elise"
+
+The first four bits of each code, in the order in which the chip reads them, fit the opening of Beethoven's "Für Elise".
+
+| | Metal mask | Read by the chip |
+|---|---|---|
+| Notes that fit | **63 of 63** | **63 of 63** |
+| Every pitch has a code of its own | yes | yes |
+| The codes of E, F, G, A, B, C, D, E, F rise in this order | yes, 3 to 11 | yes, 3 to 11 |
+
+- **This is an independent check of the mask, the bit order and the address order.** The extraction knows nothing of melodies.
+  A wrong bit among these 252 would show as a wrong note.
+- **The data sheet agrees.** Its list of songs, shown in [Ken Shirriff's article](https://www.righto.com/2021/12/reverse-engineering-tiny-1980s-chip.html),
+  names the UM66T19 "For Elise". The program contains neither the list nor the melody.
+- **The tune was recognised by looking at the codes.** Only then was it compared note by note (`um66t_readout.py: fits_tune`).
+- **The other two bits hold the length**: 00 is one sixteenth, 01 three, 10 four.
+- **The comparison knows how the select gates work.** That was worked out from the extracted netlist, not from a data
+  sheet. That all six outputs agree at all 64 addresses supports it.
+- **The mask is shared.** A wrong pixel in it would make both sides wrong in the same way.
+
+#### Measurements behind the two-photo rules
+
+Taken where the regions on both sides are sure. They come from the same two photographs, so they are no
+independent test. An outline "shows" at strength 4 or more unless stated otherwise.
+
+| Question | Measured |
+|---|---|
+| Outlines between sure regions of different kind, away from metal, that show in the clean photo | 99 % of 6,669 |
+| Below thin wires, at strength 3: true outlines missed | 1 % of 158 |
+| Below thin wires, at strength 3: places without an outline that are recognised as such | 59 % of 953 |
+| Between two close wires, at strength 3: true outlines missed | 5 % |
+| Contact rings in the scratched photo that the clean one confirms | 541 of 1,439 |
+| Seen contacts that lie inside the channel of a gate | 1 of 1,782, a false one |
+
+| No way from one region to the next below a limit in either photo: true outlines wrongly judged open | 0.7 to 0.9 % |
+| The same: pieces of one strip recognised as such, narrow gaps and gaps over 10 px | 85 %, 55 % |
+| Places with the same metal: agree on gate or crossing | 1,636 of 1,637 |
+| Places with the same metal: agree on contact or none, away from contacts plain to see | 1,258 of 1,265 |
+| Regions between the same two wires: n or p told by their colours alone | 1,811 of 1,865 |
+| Contacts that open to a diffusion and to its body lie on a supply | 454 of 464 |
+| Distance between separate pieces of metal | 15 px or more, but for four pairs with a crack between them |
+| Strips that end below a thin wire and go on behind it with a faint outline | 1 of 905 |
+
+- **These two photographs were used to develop the two-photo mode.** There is no untouched second pair.
+- **Rules that were tried and left out**, because the netlist got worse: ways between regions as a hint for their
+  class (it changed 72 regions, among them a strip known for certain), and filling strips below dirt from places
+  with the same metal (it cut intact strips in two).
+
+### Rules that fill in what a photograph does not show
+
+Each was tested on places where the answer is certain anyway. These places come from the same two photographs.
+
+| Rule | Right | Wrong |
+|---|---|---|
+| Places with the same metal around them are read alike: transistors outside the ROM | 489 | 3 |
+| The same, for wires that are too narrow to be a gate | 1,754 | 0 |
+| P or N of a block from what its metal does: windows exchanged on purpose, both photos | 7 | 0 |
+| The contact at a transistor end without one: known contacts hidden, proven by other means than the same ring | 130 | 0 |
+| The same, known from a stronger ring in the same photo | 365 | 0 |
+| A strip goes on below a supply line: places found on the whole chip, checked by eye | 5 | 0 |
+
+- **Rules made for the tempo circuit**, with the places they fit on the whole chip:
+
+  | Rule | Places |
+  |---|---|
+  | Two strips that end on both sides of a wire are no crossing (`bridged.py: ends_at_wire`) | 1 of 1,923 crossings |
+  | A strip that gets narrower on one side below its own metal goes on (`underpass.py: narrows`) | 1 of 5 |
+  | A gate wire that turns back around its own source is tied to the supply (`hooks.py`) | 1 |
+  | A thin wire over one strip whose edges show on the metal (`metalgate.py: _edges_on`) | 2 |
+  | A sliver behind a crack belongs to the strip (`metalgate.py: _behind_cracks`) | 4 |
+  | A long contact at a transistor end without one (`loose.py: slotted`) | 2, strengths 12.8 and 17.5, all others up to 3.2 |
+  | The missing contact of one half of a transmission gate (`drivers.py: other_channels`) | 1; at all 328 known ends both halves agree |
+  | A drain that was read as field (`drivers.py: swapped_drains`) | 1 |
+  | A region that is the odd one out among copies with the same metal (`recurring.py`) | 6, all right by eye |
+
+- **Rules made for tone and rhythm**, with the places they fit on the whole chip or the check they passed:
+
+  | Rule | Places or check |
+  |---|---|
+  | Strip and field of one type with no line between them are one (`segmentation/metalgate.py: unparted`) | 8 |
+  | Two strips with their outlines beside a gate-wide piece of metal make a gate (`extract/metalgate.py`) | 1 |
+  | A plate where two strips end holds a long folded channel (`plates.py: folded_loads`) | 4 |
+  | A wire that ends with a mark inside one diffusion has a contact (`loose.py: marked_ends`) | 839 of 842 known ends |
+  | The same for a short stub at the end of a wire (`loose.py: elbow_ends`) | 374 of 380 |
+  | Two arcs across a thin wire are a contact, with a ring in the other photo or strong alone (`connect.py: ARCS_SEEN`, `ARCS_ALONE`) | 61 of 62, 161 of 162 |
+  | One contact that nearly no copy of the cell has is none (`connect.py: MANY`, `ODD_ONE`) | not counted; asks for at least 12 copies of which at most 5 % have it |
+  | A wire that ends flush with the far edge of a strip and shows no rim has only crossed it (`contacts.py: flush_ends`) | not counted; made for one false contact |
+
+  The other rules close broken strips (`bridged.py: mend`, `between.py`, `eaten.py`, `buried.py`), complete hidden regions from the
+  copies of a cell (`consensus.py`), part regions that hold two (`halves.py`) or find diffusion round a contact (`boxes.py`).
+  Their places were looked at one by one in both photographs. There are no error rates for them.
+- **All of these rules were made on this chip.** That they lead to the right melody shows that they work here, not that they
+  will on another one.
+
+- **Two rules have one case each.** The missing half of a driver (`other_half`) was found at 1 of 124 half driven nets, and a
+  contact ring that lay on the wire beside was given to the wrong one once. Both were checked by eye. That is
+  too little to give a rate.
+
+- **The polarity rule needs two measures.** The number of transistors alone looked reliable on the UM66T (48 of
+  51 windows) but prefers the wrong reading on the synthetic dies, where wires over open field pass for gates.
+  The number of wire ends in use must agree. The rule then leaves nearly all windows open. In the version it was
+  measured with it settled 4 of 6 doubtful blocks; one of them, with two folded gates, had been read the wrong way.
+- All results of these rules are marked `rule` or `inferred` in the outputs.
+
+## What the built-in checks prove
+
+All checks in `verification_report.html` pass for the UM66T. They show that the written files agree with the
+extracted transistors. They do not show that the extraction matches the chip.
+
+The comparison of transistors and logic model used to leave out all nets that hang on what a latch holds at power-on, because
+two simulators with different delays start with different values. Both start from the same state now. For the two-photo chip this
+leaves out no comparison any more (before 18,415 on 44 nets), and there is still no difference.
+
+- **Transistors against the logic model.** Weak here: under random inputs only 17 of 113 nets changed at all (92 of
+  315 with two photographs), because so many nets have no known driver. 5 nets (none with two photographs) were
+  left out at times: two drivers fight (one of them may be a signal that the test puts in), the value depends on which
+  of two nets is faster, or it is a charge left on a net that nothing drives at that moment.
+- **Registers against gates.** Gates that feed each other are written with a register of the system clock in the loop.
+  Which side of such a latch wins when both are released at once is therefore a choice of the program.
+- **A weak transistor that always conducts** serves as a resistor. The logic model takes for granted that every other chain wins against it,
+  if by its size it holds less than 35 % of the pull. That is a rule of the simulators too, so the comparison does not test it.
+- **The divider.** With one of the 32 transistors of two stages taken out, it stopped in 10 cases. The others only
+  hold a value or back up a second transistor. So a running divider does not prove every transistor.
+- **Correction.** Until 2026-12-26 the simulator changed nets in the order of their numbers. On the damaged die the
+  divider then ran or stopped depending on that order, and this page blamed a wrong connection in the ninth
+  stage. The simulator now takes delays from transistor sizes, and any numbering gives the same result. It
+  treats clock nets as fast, so it does not answer whether a clock driver is strong enough.
+
+## Speed
+
+| Step, UM66T | One photograph, s | Two photographs, s |
+|---|---|---|
+| Load and preprocess | 4 | 21 |
+| Repair damaged metal | 1 | 6 |
+| Segment diffusion and well | 5 | 108 |
+| Find transistors and contacts | 16 | 237 |
+| Connect nets | 4 | 117 |
+| Recognise logic | 0.3 | 6 |
+| **Analysis** | **about 30** | **about 490** |
+
+Measured while other programs were running. Writing all outputs with checks takes one to two minutes more.
+
+## Parameters
+
+- **Weight of equal cells** (`COPY_W`) and **well outlines** (`WELL_LINE`): label scores are flat for 0 to 0.7
+  and for -1.5 to -0.5.
+- **Narrowest passage that joins a region** (`LINK_PX`): on 24 test dies, 1, 2 and 3 px gave 21, 20 and 18 exact
+  netlists. On the UM66T all three give the same label and ROM scores.
+- **Contacts at wire ends** (`TIP_FROM`): 0.4 and 0.6 differ in 38 contacts on the UM66T; about 31 of them are real.
