@@ -8,17 +8,20 @@ const page = (() => {
   // pages written before there was a standard drawing have no layout.js: they show the shapes from the photo and cannot be edited
   const circuit = typeof layout === "undefined" ? null
     : new Circuit(layout, transdefs, chip, typeof program !== "undefined" && program && sound ? new Melody(program, sound.hz, layout.cells.map(c => c[8])) : null);
-  let devices = circuit ? circuit.devices : devicesOf(transdefs, chip), voice = sound && {...sound};
+  const first = devicesOf(transdefs, chip);                                    // as read, before any edit
+  let devices = circuit ? circuit.devices : first, voice = sound && {...sound};
   let sim, clock = null, ticks, moved, flips, last, hist, holds, running = false, dirty = true, stale = true, picked = null, view = null, carry = 0;
   const pinned = new Set();
   const player = sound ? new Player(devices, chip, voice) : null;
   let listening = false, begun = false, heard = null, busy = null, whole = true;       // begun: the chip had its power-on pulse; heard: the piece of sound that is out now
 
   // ---- names
+  const isRail = n => n === chip.vdd || n === chip.gnd;
   const label = new Map();
   for (const [k, n] of Object.entries(nodenames)) if (k !== "vcc") label.set(n, k);
+  const drawn = typeof sheets === "undefined" ? {} : sheets.names, plainly = t => t.startsWith("~{") ? "/" + t.slice(2, -1) : t;           // names of the schematic
+  for (const [n, t] of Object.entries(drawn)) if (+n > 0 && !isRail(+n)) label.set(+n, plainly(t));
   const name = n => label.get(n) || (n > chip.nets ? "new" + (n - circuit.top) : "n" + n);
-  const isRail = n => n === chip.vdd || n === chip.gnd;
 
   // ---- shapes as read from the photo: one path per net and layer, in image pixels (the files have y up)
   const raw = new Map();
@@ -174,10 +177,10 @@ const page = (() => {
     if (busy && busy[n]) return C.busy;                                      // a random moment of it would only flicker
     return holds[n] >= 3 ? C.fight : holds[n] === 2 ? C.loose : sim.v[n] ? C.high : C.low;
   }
+  let covered = false, marked = [];                                            // another view lies over the layout; places pointed out by it
   let tool = null, extra = [];                                                // of the editor: how it takes the pointer, and what else it draws
   function draw() {
     if (!view) frame([0, 0, W, H]);
-    if (stale) { holds = sim.holds(); stale = false; }
     const {w, h, k} = fit(cv, g), s = view.s * k, x0 = -view.x / view.s, y0 = -view.y / view.s, x1 = x0 + w / s, y1 = y0 + h / s, std = standard();
     const seen = b => b[0] < x1 && b[2] > x0 && b[1] < y1 && b[3] > y0, on = q => $(q).checked, ph = photo && photo.complete ? $("#photo").value / 100 : 0;
     g.setTransform(s, 0, 0, s, view.x * k, view.y * k);
@@ -213,7 +216,8 @@ const page = (() => {
     if (std) for (const f of extra) f(g, px, u / k);
     g.setTransform(s, 0, 0, s, view.x * k, view.y * k);
     const cur = chip.blocks[$("#block").value];
-    if (cur) { g.strokeStyle = "#cfd6e4"; g.setLineDash([8 / view.s, 6 / view.s]); g.lineWidth = 1.5 / view.s; g.strokeRect(cur.box[0] - 14, cur.box[1] - 14, cur.box[2] - cur.box[0] + 28, cur.box[3] - cur.box[1] + 28); g.setLineDash([]); }
+    for (const b of marked) { g.strokeStyle = "#ffffff"; g.lineWidth = 2 / view.s; g.strokeRect(b[0] - 10, b[1] - 10, b[2] - b[0] + 20, b[3] - b[1] + 20); }
+    if (cur && !marked.length) { g.strokeStyle = "#cfd6e4"; g.setLineDash([8 / view.s, 6 / view.s]); g.lineWidth = 1.5 / view.s; g.strokeRect(cur.box[0] - 14, cur.box[1] - 14, cur.box[2] - cur.box[0] + 28, cur.box[3] - cur.box[1] + 28); g.setLineDash([]); }
   }
   function line(pts) { g.beginPath(); pts.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.stroke(); }
   function channels(std, u, px, x0, y0, x1, y1) {
@@ -236,7 +240,7 @@ const page = (() => {
     if (listening) for (const q of voice.outputs) if (!a.includes(q)) a.push(q);
     if (b) for (const q of b.bits) if (!a.includes(q)) a.push(q);
     for (const q of pinned) if (!a.includes(q)) a.push(q);
-    if (picked && picked.device === undefined && !isRail(picked.net) && !a.includes(picked.net)) a.push(picked.net);
+    if (picked && picked.net !== undefined && !isRail(picked.net) && !a.includes(picked.net)) a.push(picked.net);
     return a;
   }
   function drawScope() {
@@ -314,7 +318,10 @@ const page = (() => {
     }
     if (b) t += `<p class="dim">Confidence ${b.conf.toFixed(2)}${b.clock ? `, clock ${link(b.clock)}` : ""}</p>`;
     put($("#bits"), t);
+    put($("#more"), picked ? append.map(f => f(picked)).join("") : "");
     if (!picked) return;
+    const said = describe.map(f => f(picked)).find(q => q);
+    if (said) return put($("#pick"), said);
     if (picked.device !== undefined) {
       const i = picked.device, d = devices[i], e = evidence.get(d.name), size = q => um ? `${(q * layout.um).toFixed(1)} µm` : `${q.toFixed(0)} px`, on = sim.v[d.gate] === (d.nmos ? 1 : 0);
       put($("#pick"), `<p><b>${d.name}</b>, ${d.nmos ? "NMOS" : "PMOS"}, ${on ? "conducting" : "off"}</p><table><tr><td>Gate</td><td>${lamp(d.gate)} ${link(d.gate)}</td></tr><tr><td>Ends</td><td>${lamp(d.a)} ${link(d.a)} &nbsp; ${lamp(d.b)} ${link(d.b)}</td></tr>`
@@ -334,12 +341,14 @@ const page = (() => {
     }
     put($("#pick"), q + `<p>Switches ${u.gate.length ? few(u.gate, dev) : "no transistor"}</p><p>Ends of ${u.end.length ? few(u.end, dev) : "no transistor"}</p>`);
   }
+  const describe = [], append = [];                                           // more to say about a selection: instead of, or after what stands here
   const chosen = [];                                                          // who wants to know what is selected
   function pick(p, move) {
     if (p && p.device !== undefined) p = {device: p.device, name: devices[p.device].name};
     picked = p; dirty = true;
+    marked = [];
     if (p && move) { const e = p.device !== undefined ? boxes[p.device][0] : shapeBox(p.net); if (e) around(e); }
-    if (!p) put($("#pick"), '<p class="dim">Click a wire or a transistor.</p>');
+    if (!p) put($("#pick"), `<p class="dim">${covered ? "Click a part of the drawing." : "Click a wire or a transistor."}</p>`);
     for (const f of chosen) f(p);
     if (p) requestAnimationFrame(() => $("#edit").scrollIntoView({block: "nearest"}));            // after the panel is filled
   }
@@ -414,8 +423,9 @@ const page = (() => {
   $("#volume").oninput = () => { player.setVolume($("#volume").value / 100); words(); };
   $("#clock").onchange = e => setClock(e.target.value === "" ? null : +e.target.value);
   $("#block").onchange = () => { const b = chip.blocks[$("#block").value]; if (b) around(b.box); dirty = true; };
+  const titles = new Map(Object.entries(drawn).filter(([n]) => +n > 0).map(([n, t]) => [plainly(t).toLowerCase(), +n]));
   $("#find").onchange = e => {
-    const q = e.target.value.trim(), t = devices.findIndex(d => d.name === q.toLowerCase()), n = q in nodenames ? nodenames[q] : /^n?\d+$/i.test(q) ? +q.replace(/\D/g, "") : -1;
+    const q = e.target.value.trim(), t = devices.findIndex(d => d.name === q.toLowerCase()), n = q in nodenames ? nodenames[q] : titles.has(q.toLowerCase()) ? titles.get(q.toLowerCase()) : /^n?\d+$/i.test(q) ? +q.replace(/\D/g, "") : -1;
     if (t >= 0) pick({device: t}, true); else if (uses.has(n) || raw.has(n)) pick({net: n}, true); else if (q) { pick(null); put($("#pick"), `<p>Nothing is called ${esc(q)}.</p>`); }
   };
   const words = () => { $("#speedv").textContent = `${rate()} / s`; $("#photov").textContent = `${$("#photo").value} %`; $("#volumev").textContent = `${$("#volume").value} %`; dirty = true; };
@@ -479,11 +489,13 @@ const page = (() => {
       while (carry >= 1 && performance.now() < end) { tick(); carry--; }
       if (carry > 1) carry = 1;                                            // slower than asked for: do not pile up
     }
-    if (dirty) { draw(); drawScope(); panel(); drawSound(); for (const f of frames) f(); dirty = false; }
+    if (dirty) { if (stale) { holds = sim.holds(); stale = false; } if (!covered) draw(); drawScope(); panel(); drawSound(); for (const f of frames) f(); dirty = false; }
     requestAnimationFrame(loop);
   })(before);
+  const level = n => ({v: sim.v[n] || 0, flips: flips[n] || 0, state: n >= sim.n ? "loose" : busy && busy[n] ? "busy" : isRail(n) ? (n === chip.vdd ? "h" : "") : !holds ? "" : holds[n] >= 3 ? "fight" : holds[n] === 2 ? "loose" : sim.v[n] ? "h" : ""});
   const where = (x, y) => [view.x + view.s * (origin[0] + unit * x), view.y + view.s * (origin[1] + unit * y)];           // grid units to pixels of the canvas
-  return {$, circuit, where, frame: b => frame(b, 0), chip, name, isRail, um, unit, toPx, esc, player, say, pick, rebuild, listen, restart, setTool, around, slot, frames, chosen, toolChange, extra, outline, standard,
+  return {$, circuit, where, frame: b => frame(b, 0), chip, name, isRail, um, unit, toPx, esc, player, say, pick, rebuild, listen, restart, setTool, around, slot, frames, chosen, toolChange, extra, outline, standard, first, level, playing, describe, append,
+    cover(on) { covered = on; dirty = true; if (!picked) pick(null); }, mark(b) { marked = b; dirty = true; }, get ticks() { return ticks; },
     get picked() { return picked; }, get devices() { return devices; }, get listening() { return listening; }, get voice() { return voice; }, get tool() { return tool; },
     redraw() { dirty = true; }, showStandard() { if (!standard()) { $("#style").value = "standard"; $("#style").onchange(); } }};
 })();

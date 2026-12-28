@@ -3,7 +3,7 @@
 const editor = (() => {
   const {$, circuit, chip, say, name} = page;
   if (!circuit) return null;
-  $("#tools").hidden = false;
+  $("#edittools").hidden = $("#filetools").hidden = false;
   const KEY = `desiliconizer:${chip.name}`, esc = page.esc, options = $("#options"), um = page.um || 1, long = v => page.um ? `${(v * um).toFixed(0)} µm` : `${Math.round(v)} units`;
   const listeners = [];
   let marks = [];                                                             // boxes to point out, in grid units
