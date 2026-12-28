@@ -151,7 +151,18 @@ wires, everything else as labels. The result is plain geometry. `backends/drawin
 `sheets.js` carries it to the page. `tests/test_schematic.py` checks the drawn wires against the nets, the symbols against the switch-level simulator, and
 KiCad's netlist against ours. What is written by hand about a chip is in `blocks.json` of its project and nowhere in the code.
 
-**The browser page.** `views.js` switches between blocks, schematic and layout, `blocks.js` and `schematic.js` draw the first two, `viewer.js` the layout.
+**The circuit board.** `board/discrete.py` turns the transistors of a `Design` into parts, by the rules in its table and by what the chip does: `board.habits`
+runs it for five seconds and notes how long every wire has to keep a level without a driver. `support.py` adds clock, pulse and supply, `layout.py`
+gives every block of `blocks.json` a rectangle that keeps its place on the die, and `layout.cpp` places the parts in it (simulated annealing)
+and draws the tracks (negotiated congestion on a grid of 0.35 mm). `footprints.py` has our own footprints, `pcb.py` writes the KiCad file. `as_design` goes the other way: it makes
+a `Design` from the parts, so that the switch-level simulator can run the board, and `spice.py` writes it for ngspice. `tests/test_board.py`
+compares KiCad's netlist of the drawn copper with the parts. Every part keeps the number of its transistor; what has none begins its note with `added:`.
+`page.py` writes the finished board for the browser page (`board.js`) with a mark of the reading it was drawn from; the page is rewritten without it if the mark no longer fits.
+
+**The browser page.** `views.js` switches between blocks, schematic, layout and board, `blocks.js` and `schematic.js` draw the first two, `viewer.js` the layout.
+`boardview.js` draws the board with WebGL 2 and no library, so that the page still opens from the disk without a network: tracks are rounded bars and parts are boxes,
+each drawn as many copies of one shape, and the levels are a small texture with one pixel per net. `boardLevels` in it finds the level of wires that only the board has;
+`tests/test_board.py` compares it with the board simulated part by part.
 `backends/chipsim.py` writes the data, `backends/chipsim_viewer/` is the page. `sim.js` repeats
 `verify/emulate.py` in JavaScript, and `tests/test_chipsim.py` runs both on the same circuits. Change them together.
 

@@ -75,7 +75,7 @@ the list of issues:
 | `shorted_device` | Source and drain are one net | Often a crossing that was taken for a contact |
 
 The correction tools are in the toolbar: **Region class**, **Contact**, **Gate / crossing**, **Metal** (add or
-cut) and **Name net**. Ctrl+Z removes the last correction. Corrections are saved in `project.json`, are marked
+cut), **Outline** (drag a narrow box along an edge of the silicon that the photo hardly shows) and **Name net**. Ctrl+Z removes the last correction. Corrections are saved in `project.json`, are marked
 `manual` in all outputs, and are applied again on every run.
 
 To find out why two points are connected:
@@ -91,22 +91,24 @@ desiliconizer view projects/mychip
 ```
 
 This opens `output/chipsim/index.html` (in the desktop application: Analysis > Run in the browser). The page works
-without a network. It shows the same running chip in three ways; the buttons at the top left or the keys 1 to 3 switch between them.
+without a network. It shows the same running chip in up to four ways; the buttons at the top left or the keys 1 to 4 switch between them.
 
 | View | Shows | Good for |
 |---|---|---|
 | **Blocks** | The parts of the chip and the arrows between them. A part lights up while its transistors switch | Seeing how the chip works |
 | **Schematic** | Gates, flip-flops and wires, one sheet per block, coloured by their level | Seeing what a part does |
 | **Layout** | Metal, silicon and transistors where they lie on the die | Checking the reading, changing the circuit |
+| **Board** | The chip as a circuit board of single parts, in three dimensions | Walking through the circuit part by part |
 
 - In **Blocks**, click a part to read what it does. From there you can open its schematic or go to its place on the chip.
 - In **Schematic**, click a gate or a wire. A name in a box leads to another sheet: click it to go there. `/DIV3` means DIV3 inverted.
 - In **Layout**, click a transistor. The panel shows the gate it belongs to.
+- **Board** appears once `desiliconizer board` has drawn one, see [The board in the page](#the-board-in-the-page).
 
 **Blocks** needs a description of the chip, which is written by hand: see [Describe the blocks](#describe-the-blocks). Without one the page opens
 in the layout, and the sheets of the schematic are divided by how closely the gates are connected.
 
-The schematic shows the chip as it was read. If you change the layout, the colours follow the changed circuit, the drawing does not.
+The schematic shows the chip as it was read. If you change the layout, the colours follow the changed circuit, the drawing does not. The same holds for the board.
 
 ### The layout
 
@@ -215,6 +217,69 @@ one picture, `output/schematic/` has them one by one.
 - Transistors that never conduct or lead nowhere are not drawn. The page says so when you click one.
 - KiCad's rule check reports inputs that nothing drives. Those are the open points of the analysis, not mistakes of the drawing.
 - There is no Eagle or Proteus (ISIS) output.
+
+## A circuit board of single transistors
+
+```sh
+desiliconizer board projects/mychip
+```
+
+This draws the chip as a circuit board from parts you can buy one by one: transistors (2N7002 and BSS84), resistors, capacitors and diodes. There is
+no IC on it. The files are in `output/board/`:
+
+| File | Content |
+|---|---|
+| `<name>.kicad_pcb` | The board for KiCad 8 or later: four copper layers, all tracks drawn |
+| `tracks.png` | The whole board in colour, readable without KiCad |
+| `top.png`, `near.png` | Pictures of the board with its parts |
+| `tracks_top.pdf`, `tracks_bottom.pdf` | The two signal layers, to zoom into |
+| `parts.csv`, `positions.csv` | What to buy, and where a machine places it |
+| `gerbers/` | Files for the maker of the board |
+| `board.json`, `drc.json` | Figures and the findings of the checks |
+
+The pictures, PDFs, Gerber files and KiCad's check need KiCad on your computer. A C++ compiler is needed to draw the tracks.
+
+### The board in the page
+
+If the page of the chip exists already, the command also puts the board into it. Open it with `desiliconizer view projects/mychip` and press **Board**.
+
+| To | Do this |
+|---|---|
+| Turn | Drag, or the arrow keys |
+| Move | Drag with the right button or with Shift held; two fingers on a touch screen |
+| Zoom | Wheel, `+` and `-`, double click, or two fingers |
+| See everything again | **Show all** or F |
+| Go to a block | **Go to**, or **Show on the board** after clicking the block in **Blocks** |
+| Look at the tracks | Untick **Parts**. **See through** also shows those on the back, **Turn over** shows the other side |
+| See it as it would look | **Colours: As it would look** |
+
+Click a part to read what it is, what its pins lead to and which transistor of the chip it stands for; **Show on the chip** goes there. The other way
+round, a transistor or a net chosen in the layout has **Show on the board**. A light transistor conducts. The colours come from the simulated chip. Wires that only the board
+has, for example between a transistor and its resistor, get their level from the parts next to them.
+
+The two inner layers, supply and ground, are not drawn. The parts are simple shapes of the right size, not the manufacturer's models. The view needs a browser with WebGL 2.
+If the chip is analysed again and read differently, the board disappears from the page until you draw a new one.
+
+### What differs from the chip
+
+**It is not a copy, transistor by transistor.** Single transistors differ from those on a die, so some places are built in another way:
+
+| On the chip | On the board | Why |
+|---|---|---|
+| A transistor drawn weak on purpose | The same with 2.2 kΩ in series | All parts of one type are equally strong |
+| A transistor drawn strong | Up to eight side by side | The same |
+| A transistor that is always on | A resistor | It does nothing else |
+| A switch between two signals | Two transistors back to back | A single one has a diode inside that would conduct |
+| A wire that has to remember its level | The same with a capacitor | A track loses its charge too fast |
+| A transistor that never conducts, or leads nowhere | Left out | It has no effect |
+
+What the chip had around it is added in a row of its own, marked `ADDED`: the supply (5 V), a clock with a trimmer, a power-on pulse and a
+connector for the loudspeaker. For that the command needs the `clock` entry in `project.json`, see [Listen to it](#listen-to-it).
+Without it the board has only the transistors of the chip, and long-lasting levels are only guessed.
+
+**Before you order one:** nobody has built such a board yet. Every error in the reading of the chip is also on the board, and one that ties power to ground
+can destroy parts. Look at the `drive_conflict` and `contention` issues first, and limit the current when you switch it on.
+Turn the trimmer to tune the pitch.
 
 ## 6. Read the results honestly
 

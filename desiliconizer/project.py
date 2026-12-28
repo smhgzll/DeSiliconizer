@@ -24,6 +24,7 @@ class Annotations:
     sites: list = field(default_factory=list)      # {x, y, kind}: gate | cross
     metal: list = field(default_factory=list)      # {box, op}: add | cut
     nets: list = field(default_factory=list)       # {x, y, name}: label of the metal at a point
+    outlines: list = field(default_factory=list)   # {line: [x0, y0, x1, y1]}: an edge of the silicon that is hard to see
 
 
 @dataclass

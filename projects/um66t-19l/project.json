@@ -187,7 +187,13 @@
    }
   ],
   "tiles": [],
-  "contacts": [],
+  "contacts": [
+   {
+    "x": 2543,
+    "y": 1148,
+    "present": true
+   }
+  ],
   "sites": [],
   "metal": [],
   "nets": [
@@ -211,7 +217,17 @@
     "y": 501,
     "name": "out2"
    }
+  ],
+  "outlines": [
+   {
+    "line": [
+     2487,
+     1129,
+     2535,
+     1129
+    ]
+   }
   ]
  },
- "notes": "Two dies of the same layout (mask TU3613F): metal from the undamaged UM66T19L die, colours of the silicon from the die in Ken Shirriffs article. The pads are named by hand. The clock frequency is chosen so that the note with period 136 is 659 Hz (E5): the oscillator is analog and its frequency cannot be read from the photo."
+ "notes": "Two dies of the same layout (mask TU3613F): metal from the undamaged UM66T19L die, colours of the silicon from the die in Ken Shirriffs article. The pads are named by hand. The clock frequency is chosen so that the note with period 136 is 659 Hz (E5): the oscillator is analog and its frequency cannot be read from the photo. Two corrections by hand near (2510, 1130): a contact at (2543, 1148) and the edge of the silicon at y = 1129. The program had missed both and tied a transistor to ground that belongs to another net; contact and edge can be seen in the photos."
 }

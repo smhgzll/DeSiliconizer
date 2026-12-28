@@ -278,6 +278,7 @@ def test_page_scripts_are_complete():
     assert q["missing"] == [] and q["order"].index("sheets.js") < q["order"].index("viewer.js") < q["order"].index("views.js") < q["order"].index("blocks.js") < q["order"].index("schematic.js")
     demo = (ROOT / "scripts" / "build_demo.py").read_text()
     assert all(f'"{f}"' in demo for f in q["order"]), "the demo misses a file of the page"
+    assert 'closest("[data-view]' not in (folder / "views.js").read_text(), "the page itself carries data-view: every click would count as one on a button, and no box could be ticked"
 
 
 def test_description_of_the_um66t_is_sound():

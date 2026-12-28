@@ -20,6 +20,7 @@ LAYER_COLOURS = {"metal": (255, 255, 255), "pdiff": (220, 60, 170), "ndiff": (40
 TOOLS = [("select", "Select", "Inspect a transistor, wire or gate"), ("sample", "Colour sample", "Drag a box over a known region to calibrate colours"),
          ("region", "Region class", "Click a region and state what it is"), ("contact", "Contact", "Click a wire over diffusion: contact or none"),
          ("site", "Gate / crossing", "Click where metal covers diffusion"), ("metal", "Metal", "Drag a box: add missing metal or cut it"),
+         ("outline", "Outline", "Drag a narrow box along an edge of the silicon that is hard to see"),
          ("name", "Name net", "Click a wire and name it")]
 
 
@@ -454,7 +455,7 @@ class Window(QMainWindow):
     def set_tool(self, k):
         self.tool = k
         self.tools[k].setChecked(True)
-        self.die.set_box_mode(k in ("sample", "metal"))
+        self.die.set_box_mode(k in ("sample", "metal", "outline"))
         self.msg.setText(next(t for n, _, t in TOOLS if n == k))
 
     def ask(self, title, options):
@@ -510,6 +511,9 @@ class Window(QMainWindow):
             v = self.ask("Metal in the box", ["add missing metal", "cut the metal"])
             if v:
                 self.add("metal", dict(box=[x0, y0, x1, y1], op=v.split()[0]))
+        elif self.tool == "outline":               # along the middle of the box
+            x, y = (x0 + x1) // 2, (y0 + y1) // 2
+            self.add("outlines", dict(line=[x0, y, x1, y] if x1 - x0 >= y1 - y0 else [x, y0, x, y1]))
 
     def show_annotations(self):
         a, c = self.project.annotations, QColor(255, 140, 0)
@@ -517,6 +521,7 @@ class Window(QMainWindow):
         rows = [(*q["box"], c, False, q["cls"]) for q in a.seeds] + [(*q["box"], c, True, q["op"] + " metal") for q in a.metal]
         rows += [(*pt(q), c, False, q.get("cls") or q.get("kind") or q.get("name") or ("contact" if q.get("present") else "no contact"))
                  for q in (*a.tiles, *a.contacts, *a.sites, *a.nets)]
+        rows += [(q["line"][0] - 3, q["line"][1] - 3, q["line"][2] + 3, q["line"][3] + 3, c, False, "outline") for q in a.outlines]
         self.die.manual.set(rows)
 
     def closeEvent(self, e):

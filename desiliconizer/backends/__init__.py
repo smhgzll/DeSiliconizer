@@ -14,6 +14,12 @@ from typing import Callable
 REGISTRY: dict = {}
 
 
+def read_blocks(project):
+    """What somebody wrote by hand about the blocks of this chip: ``blocks.json`` in the project folder."""
+    p = Path(project.folder) / "blocks.json" if project is not None else None
+    return json.loads(p.read_text(encoding="utf-8")) if p is not None and p.exists() else None
+
+
 @dataclass
 class Context:
     """Everything a backend may read. Only ``design`` is always present."""
@@ -26,10 +32,8 @@ class Context:
 
     @cached_property
     def about(self):
-        """What somebody wrote by hand about the blocks of this chip: ``blocks.json`` in the project folder."""
-        project = getattr(self.result, "project", None)
-        p = Path(project.folder) / "blocks.json" if project is not None else None
-        return json.loads(p.read_text(encoding="utf-8")) if p is not None and p.exists() else None
+        """See ``read_blocks``."""
+        return read_blocks(getattr(self.result, "project", None))
 
     @cached_property
     def drawing(self):

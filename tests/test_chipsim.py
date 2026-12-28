@@ -27,7 +27,7 @@ console.log(JSON.stringify(q.map(c => {
 def load(path):
     """The value of ``var name = ...`` in one of the files. Everything after it is JSON, but for the quotes."""
     text = re.sub(r"(?m)^//.*$", "", path.read_text())
-    return json.loads(text[text.index("=") + 1:].replace("'", '"'))
+    return json.loads(text[text.index("=") + 1:].strip().rstrip(";").replace("'", '"'))
 
 
 @pytest.fixture
@@ -170,7 +170,8 @@ def test_sound_is_offered_only_if_its_nets_are_named(synth, tmp_path):
         clock = {"net": a.name, "hz": 1000, "outputs": [b.name]}
     chipsim.write_program(d, Named, tmp_path)
     assert load(tmp_path / "sound.js") == dict(clock=nid[a.id], hz=1000.0, pulse=None, outputs=[nid[b.id]])
-    assert {f.name for f in tmp_path.iterdir()} == {"sound.js"} | {f.name for f in chipsim.VIEWER.iterdir() if f.suffix in (".html", ".js")}
+    assert {f.name for f in tmp_path.iterdir()} == {"sound.js", "board.js"} | {f.name for f in chipsim.VIEWER.iterdir() if f.suffix in (".html", ".js")}
+    assert load(tmp_path / "board.js") is None             # nobody has drawn one yet
     for clock in (None, {"net": a.name}, {"net": "nowhere", "hz": 1000, "outputs": [b.name]}):
         Named.clock = clock
         chipsim.write_program(d, Named, tmp_path)

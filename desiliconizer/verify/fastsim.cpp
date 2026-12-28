@@ -6,6 +6,10 @@
 //   watched net net ...
 //   set net value                               any number of commands
 //   clock net edges
+//   pair a b                                    from now on count the edges after which a is 1 and b is 0
+//   hold 0 0                                    write "hold net alone any": how many edges at most every net kept a level
+//                                               without a driver, as the largest of the nets joined to it, and at all
+//   pairs 0 0                                   write "pair a b edges"
 //
 // Writes "edge net value" for every watched net at the start and whenever it has changed after a command or an edge.
 #include <algorithm>
@@ -36,7 +40,8 @@ class Sim {
   Sim(int nets, int vdd, int gnd)
       : vdd_(vdd), gnd_(gnd), channels_(nets), gates_(nets), cap_(nets, 0.2), slow_(nets, 1.0), value_(nets, 0), forced_(nets, -1),
         seen_(nets, 0), done_(nets, 0), flips_(nets, 0), queued_(nets, 0), due_at_(nets, 0.0), due_value_(nets, -1),
-        up_(nets, -1), down_(nets, -1), good0_(nets, -1), good1_(nets, -1) {
+        up_(nets, -1), down_(nets, -1), good0_(nets, -1), good1_(nets, -1), since_(nets, -1), longest_(nets, 0),
+        adrift_(nets, -1), drift_(nets, 0) {
     value_[vdd] = 1;
   }
 
@@ -66,6 +71,16 @@ class Sim {
   }
 
   int value(int net) const { return value_[net]; }
+
+  void tick() { edge_++; }
+
+  void holds() const {
+    for (int n = 0; n < (int)value_.size(); n++) {
+      const long k = std::max(longest_[n], since_[n] < 0 ? 0 : edge_ - since_[n]);
+      const long m = std::max(drift_[n], adrift_[n] < 0 ? 0 : edge_ - adrift_[n]);
+      if (m > 0) printf("hold %d %ld %ld\n", n, k, m);
+    }
+  }
 
  private:
   bool rail(int n) const { return n == vdd_ || n == gnd_; }
@@ -117,6 +132,16 @@ class Sim {
     pull(grp, 0, false, down_);
     bool any = false, fight = false;
     for (int q : grp) any |= up_[q] >= 0 || down_[q] >= 0, fight |= up_[q] >= 0 && down_[q] >= 0;
+    int keeper = -1;                               // of a group without a driver the largest net keeps the level
+    if (!any)
+      for (int q : grp)
+        if (keeper < 0 || cap_[q] > cap_[keeper] || (cap_[q] == cap_[keeper] && q < keeper)) keeper = q;
+    for (int q : grp) {
+      if (q == keeper && since_[q] < 0) since_[q] = edge_;
+      if (q != keeper && since_[q] >= 0) longest_[q] = std::max(longest_[q], edge_ - since_[q]), since_[q] = -1;
+      if (!any && adrift_[q] < 0) adrift_[q] = edge_;
+      if (any && adrift_[q] >= 0) drift_[q] = std::max(drift_[q], edge_ - adrift_[q]), adrift_[q] = -1;
+    }
     if (!any) {                                    // nobody drives: the charges mix
       double all = 0, high = 0;
       for (int q : grp) all += cap_[q], high += cap_[q] * value_[q];
@@ -197,6 +222,9 @@ class Sim {
   std::vector<double> due_at_;
   Nets due_value_, undefined_, work_;
   Ohms up_, down_, good0_, good1_;
+  std::vector<long> since_, longest_;              // edge since which a net keeps a level alone, and the longest such time
+  std::vector<long> adrift_, drift_;               // the same for every net without a driver
+  long edge_ = 0;
   int64_t seen_stamp_ = 0, done_stamp_ = 0;
   std::priority_queue<Event, std::vector<Event>, std::greater<Event>> queue_;
 };
@@ -218,6 +246,8 @@ int main() {
   for (int& q : watch)
     if (scanf("%d", &q) != 1) return 1;
   long edge = 0;
+  struct Pair { int a, b; long n; };
+  std::vector<Pair> pairs;
   auto report = [&] {
     for (int j = 0; j < k; j++)
       if (sim.value(watch[j]) != last[j]) printf("%ld %d %d\n", edge, watch[j], last[j] = sim.value(watch[j]));
@@ -233,10 +263,18 @@ int main() {
       report();
     } else if (!strcmp(what, "clock")) {
       for (long i = 0; i < n; i++) {
+        sim.tick();
         sim.drive(net, !sim.value(net));
         edge++;
+        for (Pair& p : pairs) p.n += sim.value(p.a) && !sim.value(p.b);
         report();
       }
+    } else if (!strcmp(what, "pair")) {
+      pairs.push_back({net, (int)n, 0});
+    } else if (!strcmp(what, "pairs")) {
+      for (const Pair& p : pairs) printf("pair %d %d %ld\n", p.a, p.b, p.n);
+    } else if (!strcmp(what, "hold")) {
+      sim.holds();
     } else {
       return 1;
     }

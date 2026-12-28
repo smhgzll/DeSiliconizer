@@ -126,6 +126,16 @@ def _manual_metal(project, metal):
         metal[y0:y1, x0:x1] = 1 if q["op"] == "add" else 0
 
 
+def _manual_outlines(project, f, strength=60):
+    """Edges of the silicon that a person has seen, drawn as strongly as the plainest ones of the photograph."""
+    for q in project.annotations.outlines:
+        x0, y0, x1, y1 = map(int, q["line"])
+        for m in (f.ridge, f.marks):
+            if m is not None:
+                line = cv2.line(np.zeros(m.shape[:2], np.uint8), (x0, y0), (x1, y1), 1, 2) > 0
+                m[line] = np.maximum(m[line], strength)
+
+
 def _manual_sites(project, raw):
     for q in project.annotations.sites:
         for s in raw.sites:
@@ -187,6 +197,7 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
     stage("load and preprocess", 0.02)
     seeds = calibration(project)
     f = _features(project, tech, note)
+    _manual_outlines(project, f)
     roi = tuple(project.roi) if project.roi else active_area(f)
     scale = scale_problem(tech, f.metal)
     if scale:

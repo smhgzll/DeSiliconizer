@@ -169,6 +169,25 @@ def test_hint_on_bare_metal_is_an_error(synth, tmp_path):
         analyse(tmp_path, die, die.image, tiles=[dict(x=int(x), y=int(y), cls="ND")])
 
 
+def test_drawn_outline_parts_a_strip(synth, tmp_path):
+    """An edge that the photo hardly shows, stated by hand, ends the region there."""
+    die, r = synth("shift")
+    t, w = r.seg.tiles, 40
+    for k in np.argsort(-r.seg.stats[:, 4]):                                    # a long strip with a bare piece
+        x, y, dx, dy = map(int, r.seg.stats[k, :4])
+        if k and dy < 80 and dx > 4 * dy:
+            whole = (t[y + 5:y + dy - 5, x:x + dx] == k).all(0)
+            at = np.flatnonzero(np.convolve(whole, np.ones(2 * w), "valid") == 2 * w)
+            if len(at):
+                break
+    q, c = x + int(at[len(at) // 2]) + w, y + dy // 2
+    line = [q, y - 4, q, y + dy + 4]
+    a = analyse(tmp_path, die, die.image, outlines=[dict(line=line)])
+    left, right = a.seg.tiles[c, q - 20], a.seg.tiles[c, q + 20]
+    assert left and right and left != right
+    assert Project.load(tmp_path).annotations.outlines == [dict(line=line)]
+
+
 def test_doubt_lowers_device_confidence_only(synth):
     import copy
     _, r = synth("gates")

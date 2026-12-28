@@ -4,7 +4,7 @@
 
 With two photographs the extracted transistors play the whole melody ([BENCHMARKS.md](BENCHMARKS.md)). Still missing:
 
-- **The melody on the FPGA.** The bare transistors play, the Verilog does not yet: 34 nets of the logic model are open, and the lines of
+- **The melody on the FPGA.** The bare transistors play, the Verilog does not yet: 33 nets of the logic model are open, and the lines of
   the melody ROM are among them. They are charged first and read afterwards, which the logic recognition takes for a conflict
   between power and ground. Next step: recognise such precharged lines, and give the FPGA top level a power-on pulse.
 - **Ten nets with too many paths** for the exact analysis, most of them around the ROMs.
@@ -29,8 +29,12 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 - **Machine learning.** Not used. Public models and data sets are for electron-microscope images of other
   processes. The synthetic dies could serve as training data.
 - **Width and length of bent gates.** Sizes are right for straight gates only.
-- **SPICE simulation over time.** The netlist loads, but nothing beyond the operating point has been run.
+- **SPICE simulation over time.** Done for short stretches of the circuit board only. Of the netlist of the chip nothing beyond the operating point has been run.
 - **Clock timing.** The own simulator treats clock nets as fast, so it cannot find a clock driver that is too weak.
 - **A test on the FPGA board.**
+- **A real circuit board.** `desiliconizer board` draws it, nobody has built one. It should also warn of places where power and ground fight for long without a
+  resistor between them: one such reading error was found only because ngspice showed 80 mA of supply current.
+- **A power-on state for the program counter.** The pulse does not reset it, so after power-on the melody can begin at any note, on the chip as extracted and on the
+  board. Whether the real chip does the same is not known.
 - **The schematic in the desktop application** is still the older, crowded one. Page, SVG and KiCad show the new sheets.
 - **VHDL and SystemVerilog backends.**

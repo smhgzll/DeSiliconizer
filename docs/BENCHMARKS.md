@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on 2026-12-27 with version 0.1.0 on a 12-thread desktop CPU. To repeat:
+Measured on 2026-12-27 and 2026-12-28 with version 0.1.0 on a 12-thread desktop CPU. To repeat:
 
 ```sh
 python scripts/fetch_um66t.py
@@ -67,23 +67,27 @@ areas are assumed to be equal on both.
 | | First photo alone | Both photos |
 |---|---|---|
 | Transistors | 1,145 PMOS, 725 NMOS | 950 PMOS, 751 NMOS |
-| Signal nets explained as logic | 27 % | **90 %** |
+| Signal nets explained as logic | 27 % | **91 %** |
 | Nets without any driver | 180 | **6** |
 | Nets with half a driver | 168 | **19** |
-| Nets that can be tied to power and ground at once | 14 | 32 |
+| Nets that can be tied to power and ground at once | 14 | 31 |
 | Flip-flops | 8 | 24 |
 | Divider stages that divide by two on bare transistors | 8 of 8 | 9 of 9 |
 | Stages of a second counter that do so (it has a reset) | not found | 5 of 5 |
 | Labelled regions, tuned and validation set | 150 of 156, 35 of 48 | 150 of 156, 45 of 48 |
 
-- **The chip plays its melody on bare transistors** (see below), but 34 nets are still open; see the [roadmap](ROADMAP.md).
+- **The chip plays its melody on bare transistors** (see below), but 33 nets are still open; see the [roadmap](ROADMAP.md).
 - **Five places are settled by what the circuit asks for** (`extract/drivers.py`, `connect.py: _taps`): a missing half of a
   driver, a strip that only passes below a wire, two gates tied to the body and an option tied to VDD. Each rule was
   made for one of these places and fits nowhere else on this chip but for one further tied gate, so there is no error rate for them.
-- **More nets than before can be tied to both rails** (32, before 16). Most of them are lines of the melody ROM and its neighbours, which
+- **More nets than before can be tied to both rails** (31, before 16). Most of them are lines of the melody ROM and its neighbours, which
   are charged first and read afterwards. The check looks at each net without regard to time, so it may well be wrong there. This is not confirmed.
 - **The tempo circuit needed nine more such rules, tone and rhythm about twenty** (listed below). They fit between one and six places each on the whole chip.
   That is too few for error rates, and there is no second chip to test them on.
+- **Two corrections by hand, both at one place** near (2510, 1130): a contact, and an edge of the silicon. The program had tied the source of one transistor to
+  ground, where it does not belong. With the contact put right, its neighbour lost the ground it does have, because the program did not see the edge between the two.
+  This came to light when ngspice showed a short circuit on the circuit board (80 mA; now about 3 mA). Contact and edge can both be seen in the photographs.
+  The melody was right before and after. The share of explained nets rose from 90 to 91 %.
 - **An earlier version invented 14 transistors**, because the rule that replaces scratched-off metal also ran where the clean
   photograph plainly shows none. It is off with two photographs.
 - **"Explained" is not "correct".** A net counts as explained if its transistors form a complete gate or storage node.
@@ -151,6 +155,33 @@ transistors play with what was written: pitch within half a semitone, start and 
 
 The first run got only 445 of 581 notes. The drawing had kept old metal beside about 60 gates, and at one place a new bit then tied a ROM line to power. The
 drawing is now checked for that, and is not offered for editing if it fails.
+
+#### The circuit board
+
+```sh
+desiliconizer board projects/um66t-19l
+python benchmarks/um66t_board.py melody diodes analog       # about ten minutes
+```
+
+The board has 2,554 parts: 2,150 transistors, 192 resistors (one of them the trimmer), 208 capacitors, 2 diodes and 2 connectors. 252 of them are not from the chip:
+clock, supply, power-on pulse and what single parts need to do the work of those on a die. Of the 1,701 transistors
+150 are left out: 123 never conduct and 27 lead nowhere. It measures 26.5 x 26.7 cm, with 37.9 m of tracks and 4,441 vias.
+
+| Check | Result |
+|---|---|
+| Tracks | All drawn; KiCad's rule check reports nothing |
+| Netlist of the drawn copper, read by KiCad, against the parts | The same (tested on smaller boards, `tests/test_board.py`) |
+| Whole melody, simulated as switches | **63 of 63** notes with the right pitch and length |
+| The same with every part up to 30 % off, 7 boards | **7 of 7** boards play all notes right |
+| The same with up to 50 % off, 6 boards | 4 of 6; the other two play 6 notes at a wrong pitch |
+| 306 places where a diode inside a transistor could join two signals | None conducts |
+| ngspice, five clock edges of the whole board, 11 runs with thresholds of 1.2 to 2.4 V | No wrong level among 1,645 in each |
+
+- **No such board has been built.** These are simulations, and the models of the transistors are simple ones fitted to the data sheets.
+- **ngspice sees only short stretches**: five clock edges, about 0.06 ms, at four moments of the melody. The whole melody was only run with ideal switches.
+- **An unfinished run of ngspice looks like a fault of the circuit.** It sometimes gives up on the first steps and still writes numbers. The benchmark recognises this
+  and repeats the run with other settings; `tries` says how often.
+- **After power-on the melody can begin at any note**, because the pulse does not reset the program counter. The same holds for the extracted chip.
 
 #### The melody in the mask is "Für Elise"
 

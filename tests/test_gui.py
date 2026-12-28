@@ -48,6 +48,13 @@ def test_run_select_annotate(synth, monkeypatch, tmp_path):
     assert Project.load(p.folder).annotations.contacts[-1] == dict(x=100, y=100, present=False)
     w.undo()
     assert len(Project.load(p.folder).annotations.contacts) == n
+    w.set_tool("outline")                                                              # an edge along the box dragged over it
+    w.on_box(200, 300, 260, 306)
+    w.on_box(200, 300, 206, 380)
+    assert [q["line"] for q in Project.load(p.folder).annotations.outlines] == [[200, 303, 260, 303], [203, 300, 203, 380]]
+    w.undo()
+    w.undo()
+    assert not Project.load(p.folder).annotations.outlines
     shot = tmp_path / "window.png"
     app.processEvents()
     w.grab().save(str(shot))

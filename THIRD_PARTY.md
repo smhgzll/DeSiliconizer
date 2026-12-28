@@ -11,6 +11,7 @@ DeSiliconizer contains no code copied from other projects.
 | OpenCV (`opencv-python-headless`) | Apache-2.0 | Image processing, alignment |
 | NetworkX | BSD-3-Clause | Netlist comparison |
 | gdstk | BSL-1.0 | Writing GDSII |
+| Shapely (contains GEOS, LGPL-2.1) | BSD-3-Clause | Own check of the finished circuit board |
 | PySide6-Essentials (optional) | LGPL-3.0, GPL or commercial | Desktop application |
 | pytest, pytest-xdist (development) | MIT | Tests |
 
@@ -25,14 +26,16 @@ DeSiliconizer contains no code copied from other projects.
 | Verilator | LGPL-3.0 or Artistic-2.0 | Lint |
 | ngspice | BSD-3-Clause and others | SPICE check |
 | openFPGALoader | Apache-2.0 | Loading the board |
-| KiCad (`kicad-cli`) | GPL-3.0-or-later | PDF of the schematic, check of its netlist |
+| KiCad (`kicad-cli`) | GPL-3.0-or-later | PDF of the schematic, check of its netlist; check, pictures and Gerber files of the circuit board |
 
 ## Ideas
 
 The switch-level simulator follows the published method of visual6502's `chipsim.js`; it was written anew,
 and so was the browser page. The files `segdefs.js`, `transdefs.js` and `nodenames.js` follow the format written by
 chipsim-tools (BSD-2-Clause); no code was taken from either project.
-The symbols of the schematic were drawn for this project; none come from KiCad's libraries.
+The symbols of the schematic and the footprints of the board were drawn for this project; none come from KiCad's libraries. The board file names
+KiCad's 3D models by their path; they are not included.
+The board router follows the published PathFinder method (negotiated congestion) and was written anew.
 See [docs/RESEARCH.md](docs/RESEARCH.md) for all projects and papers that were studied.
 
 ## Melodies in the browser page

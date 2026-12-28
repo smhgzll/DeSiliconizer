@@ -77,23 +77,35 @@ One stage of the clock divider, as extracted. A transistor sits wherever a widen
 |---|---|
 | Photograph to metal and silicon areas | Works for this kind of chip. Needs some colour samples marked by hand, 18 for the UM66T |
 | To transistors and connections | Works with two photographs. One photograph of a damaged die was not enough |
-| To gates, flip-flops and counters | 90 % of the signal nets are explained. Larger blocks have no names yet |
+| To gates, flip-flops and counters | 91 % of the signal nets are explained. Larger blocks have no names yet |
 | To a running circuit | **The transistors play the melody** in simulation and in the browser |
-| To Verilog | Is written, but 34 nets are open and it does not play the melody yet |
+| To Verilog | Is written, but 33 nets are open and it does not play the melody yet |
 | To an FPGA | A bitstream was built, but never tried on a board. Postponed |
+| To a circuit board without any IC | Is drawn completely and plays the melody in simulation. **Never built** |
 
 [![The chip playing in the browser as a block diagram](docs/images/browser.png)](https://smhgzll.github.io/DeSiliconizer/)
 
-*The [demo page](https://smhgzll.github.io/DeSiliconizer/), which `desiliconizer view` also opens on your computer. The transistors run in the browser at the speed of the chip, and you hear what they put out. A part of the diagram lights up while its transistors switch. The names and the arrangement of the parts are written by hand. The same page also shows the schematic and the layout.*
+*The [demo page](https://smhgzll.github.io/DeSiliconizer/), which `desiliconizer view` also opens on your computer. The transistors run in the browser at the speed of the chip, and you hear what they put out. A part of the diagram lights up while its transistors switch. The names and the arrangement of the parts are written by hand. The same page also shows the schematic, the layout and the circuit board.*
 
 You can also change the circuit there: cut and draw wires, place transistors, save your edits, export a netlist. The melody editor
 rewires the gates of the ROM, as the factory did for each version of the chip. In a test with three known tunes, the original and
 twelve random melodies, the transistors played all 799 notes as written.
 
+[![The circuit board, with the name of every part of the chip](docs/images/board_tracks.png)](docs/USER_GUIDE.md#a-circuit-board-of-single-transistors)
+
+*The chip as a circuit board, drawn by `desiliconizer board`: 2,554 single parts (transistors, resistors, capacitors, two diodes) on
+26.5 x 26.7 cm with four copper layers. Pink: PMOS, green: NMOS, orange: capacitors, white: resistors, red and blue: tracks on the front and the back.
+The clock, the power-on pulse and the supply are not from the chip; they were added and have a row of their own at the top.*
+
+![The board in three dimensions while the melody plays](docs/images/board_live.jpg)
+
+*The same board in the browser page, in three dimensions, while the melody plays. You can turn it, fly along the tracks and click every part. Light
+transistors conduct, orange tracks are high, blue ones low. The board exists only as a drawing so far.*
+
 | UM66T | One photo of a damaged die | With the metal of a second, undamaged die |
 |---|---|---|
 | Transistors found | 1,145 PMOS, 725 NMOS | 950 PMOS, 751 NMOS |
-| Signal nets explained as logic | 27 % | **90 %** |
+| Signal nets explained as logic | 27 % | **91 %** |
 | Melody ROM bits right | 338 of 384 | **384 of 384** |
 | Notes played right in simulation | none | **63 of 63** |
 
@@ -101,7 +113,8 @@ twelve random melodies, the transistors played all 799 notes as written.
 The program knows neither the list nor the melody. Still, parts that this melody does not use can be wrong. There is no complete
 reference for this chip, and an explained net is one that forms a complete gate or storage node, not one proven right.
 
-**What was given by hand:** the colour samples, the names of four nets, a power-on pulse and the clock frequency. The article gives
+**What was given by hand:** the colour samples, the names of four nets, a power-on pulse, the clock frequency, and two corrections at one place
+(a contact and an edge of the silicon that the program had read wrongly). The article gives
 64 kHz for a real chip. At that clock the melody would be about 6.6 semitones higher and 1.5 times as fast. We chose
 44,830 Hz so that the first note is the E5 of the score.
 
@@ -123,6 +136,7 @@ For a general tool:
 - **Other processes.** Chips with polysilicon gates or several metal layers, which means nearly all modern ones, cannot be read yet.
 - **Better results from one photograph.**
 - **A test on a real FPGA board**, the Sipeed Tang Primer 20K.
+- **Building the circuit board.** So far it exists only as a drawing that passes KiCad's checks and the simulations.
 
 The full list is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -166,6 +180,7 @@ die on [siliconpr0n.org](https://siliconpr0n.org/archive/doku.php?id=mcmaster:um
 desiliconizer run projects/um66t-19l             # about ten minutes
 desiliconizer view projects/um66t-19l            # opens the browser page; press Listen
 desiliconizer play projects/um66t-19l --seconds 34    # writes the sound to a WAV file
+desiliconizer board projects/um66t-19l           # draws the circuit board, about three minutes
 ```
 
 With your own chip, see the [user guide](docs/USER_GUIDE.md).
@@ -188,6 +203,7 @@ With your own chip, see the [user guide](docs/USER_GUIDE.md).
 | `layout.gds` | Layout for KLayout and others |
 | `chipsim/index.html` | The chip running in your browser as block diagram, schematic and layout, with live sound; also files for ChipSim |
 | `fpga/gowin/` | Project for the Sipeed Tang Primer 20K, for Gowin EDA or open tools |
+| `board/` | Written by `desiliconizer board`: KiCad board, parts list, positions, pictures and Gerber files |
 | `verification_report.html` | Every check with its result, and all open points |
 
 ## Documentation

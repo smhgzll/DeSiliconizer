@@ -19,6 +19,7 @@ from scipy import ndimage
 
 from ..segmentation.metalgate import ND, PD
 from ..verify import sound
+from ..board import page as board_page
 from . import backend, drawing, net_names, program, sheets, write_text
 from .gds import layer_masks, polygons
 from .layout import standard_layout
@@ -169,7 +170,7 @@ def write_program(d, project, out):
     if s:
         nid = numbering(d)
         s |= dict(clock=nid[s["clock"]], pulse=None if s["pulse"] is None else nid[s["pulse"]], outputs=[nid[q] for q in s["outputs"][:2]])
-    files = [write_text(out / "sound.js", "// Clock, power-on pulse and output pads as named in the project. The frequency is given by hand.\nvar sound = " + json.dumps(s))]
+    files = [write_text(out / "sound.js", "// Clock, power-on pulse and output pads as named in the project. The frequency is given by hand.\nvar sound = " + json.dumps(s)), board_page.keep(d, out)]
     return files + [Path(shutil.copy(f, out / f.name)) for f in sorted(VIEWER.iterdir()) if f.suffix in (".html", ".js")]
 
 

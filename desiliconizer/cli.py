@@ -160,6 +160,35 @@ def cmd_play(a):
     print("wrote", r.save(target), f"({r.seconds:.1f} s; clock {float(said['hz']):g} Hz as given, it cannot be read from a photo)")
 
 
+def cmd_board(a):
+    from . import board
+    from .backends import chipsim, read_blocks
+    from .board import page
+    from .project import Project
+    from .verify import sound
+    p = Project.load(a.project)
+    said = {**p.clock, **{k: v for k, v in (("net", a.clock), ("hz", a.hz), ("pulse", a.pulse), ("outputs", a.out_pads)) if v}}
+    stored = Path(p.output) / "design.json"
+    if a.rebuild or not stored.exists():
+        d = _run(a).design
+    else:
+        from .ir.model import Design
+        d = Design.from_json(stored.read_text())
+        print(f"transistors from {stored} (--rebuild analyses the photo again)")
+    clock = sound.named(d, said) if {"net", "hz", "outputs"} <= said.keys() else None
+    folder = Path(a.folder or Path(p.output) / "board")
+    got, drawn = board.write(d, folder, name=p.name, clock=clock, blocks=(read_blocks(p) or {}).get("blocks", ()), seed=a.seed, checks=not a.no_checks, tell=lambda s: print(s, flush=True))
+    print(f"wrote {folder}")
+    view = Path(p.output) / "chipsim"
+    if not a.folder and (view / "index.html").exists():         # the browser page of the same analysis shows the board from now on
+        chipsim.write_program(d, p, view)
+        page.write(d, drawn, view)
+        print("the browser page shows it under Board: desiliconizer view", a.project)
+    if got["unrouted"] or got["not_joined"] or got["too_close"]:
+        print(f"the board is not usable: {len(got['unrouted'])} nets could not be drawn, {len(got['not_joined'])} are not joined, {len(got['too_close'])} pairs come too close", file=sys.stderr)
+        return 1
+
+
 def parser():
     p = argparse.ArgumentParser(prog="desiliconizer", description="From Silicon to Source: turn die photographs into netlists and HDL.")
     p.add_argument("--version", action="version", version=__version__)
@@ -181,6 +210,11 @@ def parser():
     q.add_argument("project"), q.add_argument("--clock", help="net that the oscillator drives"), q.add_argument("--hz", type=float, help="its frequency")
     q.add_argument("--pulse", help="net that is high for a moment at power-on"), q.add_argument("--out", nargs="+", help="output pad, or two with the loudspeaker between them")
     q.add_argument("--seconds", type=float, default=10.0), q.add_argument("--wav", help="file to write"), q.add_argument("--rebuild", action="store_true", help="analyse again first"), q.add_argument("--quiet", action="store_true"), q.set_defaults(fn=cmd_play)
+    q = s.add_parser("board", help="draw the chip as a circuit board of single transistors, resistors, capacitors and diodes")
+    q.add_argument("project"), q.add_argument("--folder", help="where to write (output/board)"), q.add_argument("--clock", help="net that the oscillator drives")
+    q.add_argument("--hz", type=float, help="its frequency"), q.add_argument("--pulse", help="net that is high for a moment at power-on"), q.add_argument("--out", nargs="+", dest="out_pads", help="output pad, or two")
+    q.add_argument("--seed", type=int, default=1), q.add_argument("--no-checks", action="store_true", help="without KiCad"), q.add_argument("--rebuild", action="store_true", help="analyse again first")
+    q.add_argument("--quiet", action="store_true"), q.set_defaults(fn=cmd_board)
     q = s.add_parser("synth", help="draw a test die with a known netlist")
     q.add_argument("circuit", choices=["gates", "shift", "counter", "reset_counter", "lfsr"]), q.add_argument("folder"), q.add_argument("--seed", type=int, default=0), q.add_argument("--scratches", type=int, default=0), q.set_defaults(fn=cmd_synth)
     q = s.add_parser("stitch", help="join overlapping photographs, given row by row")

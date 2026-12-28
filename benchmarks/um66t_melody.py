@@ -34,22 +34,36 @@ def notes(score=SCORE):
 
 
 def compare(tones, want=None):
-    """``tones``: [(start, length, frequency)]. Pitch counts within half a semitone, after one common shift for the clock."""
+    """``tones``: [(start, length, frequency)]. Pitch counts within half a semitone, after one common shift for the clock.
+
+    The chip repeats its melody and starts anywhere in it, depending on the state in which it wakes up. So the notes are
+    compared from the place that fits best.
+    """
     want = want or notes()
-    n = min(len(tones), len(want))
-    if not n:
+    if not len(tones):
         return dict(tones=0, notes=len(want))
-    pitch, length = np.array(want[:n], float).T
+    return max((_from(tones, want, k) for k in range(len(want))), key=lambda r: (r["right_pitch"] + r["right_length"], -r["starts_at_note"]))
+
+
+def _from(tones, want, k):
+    n = min(len(tones), len(want))
+    pitch, length = np.array([want[(k + i) % len(want)] for i in range(n)], float).T
     heard = 12 * np.log2([f for _, _, f in tones[:n]])
     off = heard - pitch
     off = off - np.median(off)
     good = np.abs(off) < 0.5
-    off = off - (off[good].max() + off[good].min()) / 2          # the clock is free, so the error is split evenly
-    start = np.array([s for s, _, _ in tones[:n]] + [tones[n - 1][0] + tones[n - 1][1]])
-    unit = np.median((np.diff(start) / length)[:max(n - 1, 1)])
-    ratio = np.diff(start) / unit
-    return dict(tones=len(tones), notes=len(want), right_pitch=int(good.sum()), largest_error_in_semitones=round(float(np.abs(off[good]).max()), 2),
-                right_length=int((np.abs(ratio - length) < 0.25).sum()), sixteenth_in_seconds=round(float(unit), 4))
+    out = dict(tones=len(tones), notes=len(want), starts_at_note=k + 1, right_pitch=int(good.sum()), largest_error_in_semitones=None)
+    if good.any():
+        off = off - (off[good].max() + off[good].min()) / 2      # the clock is free, so the error is split evenly
+        out["largest_error_in_semitones"] = round(float(np.abs(off[good]).max()), 2)
+    start, own = np.array([q[:2] for q in tones[:n]]).T
+    lasts = np.append(np.diff(start), np.inf)                    # up to the next note
+    gap = np.median((lasts - own)[:-1]) if n > 1 else 0.0
+    ends = np.array([(k + i) % len(want) == len(want) - 1 for i in range(n)])
+    lasts = np.where(ends | ~np.isfinite(lasts), own + gap, lasts)              # behind the last note the chip pauses before it starts again
+    unit = np.median(lasts / length)
+    ratio = lasts / unit
+    return {**out, "right_length": int((np.abs(ratio - length) < 0.25).sum()), "sixteenth_in_seconds": round(float(unit), 4)}
 
 
 def main():

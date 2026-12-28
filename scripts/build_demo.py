@@ -12,7 +12,7 @@ from pathlib import Path
 
 REPO = "https://github.com/smhgzll/DeSiliconizer"
 ARTICLE = "https://www.righto.com/2021/12/reverse-engineering-tiny-1980s-chip.html"
-FILES = ["index.html", "viewer.js", "editor.js", "roll.js", "shapes.js", "circuit.js", "melody.js", "player.js", "sim.js", "views.js", "blocks.js", "schematic.js", "sheets.js",
+FILES = ["index.html", "viewer.js", "editor.js", "roll.js", "shapes.js", "circuit.js", "melody.js", "player.js", "sim.js", "views.js", "blocks.js", "schematic.js", "boardview.js", "sheets.js", "board.js",
          "sound.js", "program.js", "layout.js", "chip.js", "segdefs.js", "transdefs.js", "nodenames.js"]
 ABOUT = f"""<p class="dim">A melody chip of the 1980s, rebuilt from die photographs. Press <b>Listen</b> to hear its transistors play and see which part works when. <b>Melody</b> writes another tune into it.
   <a href="{REPO}" style="color:#ffb62e">About this project</a> &middot; <a href="{ARTICLE}" style="color:#ffb62e">About the chip</a></p>"""
