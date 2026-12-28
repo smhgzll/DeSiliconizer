@@ -12,9 +12,9 @@ from pathlib import Path
 
 REPO = "https://github.com/smhgzll/DeSiliconizer"
 ARTICLE = "https://www.righto.com/2021/12/reverse-engineering-tiny-1980s-chip.html"
-FILES = ["index.html", "viewer.js", "editor.js", "roll.js", "shapes.js", "circuit.js", "melody.js", "player.js", "sim.js",
+FILES = ["index.html", "viewer.js", "editor.js", "roll.js", "shapes.js", "circuit.js", "melody.js", "player.js", "sim.js", "views.js", "blocks.js", "schematic.js", "sheets.js",
          "sound.js", "program.js", "layout.js", "chip.js", "segdefs.js", "transdefs.js", "nodenames.js"]
-ABOUT = f"""<p class="dim">A melody chip of the 1980s, rebuilt from die photographs. Press <b>Listen</b> to hear its transistors play, or <b>Melody</b> to write another tune into it.
+ABOUT = f"""<p class="dim">A melody chip of the 1980s, rebuilt from die photographs. Press <b>Listen</b> to hear its transistors play and see which part works when. <b>Melody</b> writes another tune into it.
   <a href="{REPO}" style="color:#ffb62e">About this project</a> &middot; <a href="{ARTICLE}" style="color:#ffb62e">About the chip</a></p>"""
 
 ICON = """<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='3' y='3' width='10' height='10' rx='1.5' fill='%23ffb62e'/%3E%3Cpath d='M0 5.5h3M0 10.5h3M13 5.5h3M13 10.5h3M5.5 0v3M10.5 0v3M5.5 13v3M10.5 13v3' stroke='%23888' stroke-width='1.4'/%3E%3C/svg%3E">"""

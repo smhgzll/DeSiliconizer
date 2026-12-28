@@ -1,4 +1,6 @@
-"""Readable logic schematic as SVG, drawn from the logic model.
+"""The schematic as SVG, and the neighbourhood of one net for the desktop program.
+
+The files show the sheets of ``sheets.py``. The rest of this module draws the view of the desktop program:
 
 Signals flow left to right by logic depth. Nearby connections are drawn as wires, distant
 ones as named labels, which keeps large designs legible. Every element carries ``data-net``
@@ -9,7 +11,7 @@ from __future__ import annotations
 from html import escape
 
 from ..recon.model import REASONS
-from . import backend, net_names, write_text
+from . import backend, drawing, net_names, write_text
 
 CSS = """text{font:11px 'DejaVu Sans Mono',monospace;fill:#1d2733}.t{font-size:10px;fill:#5b6877}.g{fill:#fff;stroke:#1d2733;stroke-width:1.4}
 .k{fill:#eef4ff;stroke:#2457a6;stroke-width:1.4}.f{fill:#eefaf0;stroke:#1c7a3d;stroke-width:1.6}.c{fill:#fff4e5;stroke:#b45f06;stroke-width:1.4;stroke-dasharray:4 3}
@@ -107,6 +109,19 @@ def _shape(k, cls, x, y, h):
     return f'<rect class="{cls}" x="{x}" y="{y}" width="84" height="{h}" rx="3"/><text class="t" x="{x + 12}" y="{cy + 4}">{k}</text>' + bub
 
 
-@backend("schematic", "logic schematic as SVG")
+def notes(dr):
+    """What a reader must know about the drawing."""
+    e = dr.elements
+    drawn = sum(len(q.transistors) for q in e.items if q.part_of is None)
+    return ["Blocks and their names were given by hand." if dr.given else "The parts were divided by how closely they are connected.",
+            "Boxed names lead to another sheet, plain names stay on this one. A line over a name means inverted.",
+            "Dashed symbols are read with little confidence.", f"{drawn} transistors are drawn" + (f", {len(e.hidden)} are not: they never conduct or lead nowhere." if e.hidden else ".")]
+
+
+@backend("schematic", "schematic as SVG, one sheet per block")
 def write(ctx, folder):
-    return [write_text(folder / "schematic.svg", svg(ctx.design, ctx.model))]
+    dr, sub = ctx.drawing, folder / "schematic"
+    if sub.exists():
+        for old in sub.glob("*.svg"):
+            old.unlink()
+    return [write_text(folder / "schematic.svg", drawing.all_svg(dr, ctx.design.name, notes(dr)))] + [write_text(sub / f"{s.id}.svg", drawing.sheet_svg(s, dr)) for s in dr.sheets]

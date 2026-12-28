@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .backends import Context, images, load_all, report, verilog, write_text
+from .backends import Context, images, kicad, load_all, report, verilog, write_text
 from .recon.model import build_model
 from .verify.emulate import compare
 from .verify.tools import run_tool
@@ -71,8 +71,17 @@ def verify(ctx, out: Path, *, fpga=False, note=lambda *_: None):
         r = run_tool("yosys", "-p", f"read_verilog -sv reconstructed_rtl.v gate_level.v; synth -top {name}_gates; check; stat", cwd=out)
         k = re.findall(r"(\d+) cells\b|Number of cells: +(\d+)", r.log)            # the last count is that of the whole design
         return [_check("Gate-level netlist synthesizes (Yosys)", r, f"{max(k[-1])} cells" if r.ok and k else "")]
-    with ThreadPoolExecutor(5) as ex:
-        for r in ex.map(lambda f: f(), (simulate, lint, switch, spice, synth)):
+
+    def schematic():
+        name, folder = kicad.file_name(d.name), out / "kicad"
+        if not (folder / f"{name}.kicad_sch").exists():
+            return []
+        pins = kicad.project_files(ctx.drawing, ctx.about, name, d.name)[1]
+        bad = kicad.check(folder, name, pins)
+        return [Check("Schematic connects the same pins (KiCad reads it and exports its netlist)", "not run" if bad is None else "FAILED" if bad else "passed",
+                      "KiCad is not installed" if bad is None else "; ".join(bad[:5]) if bad else f"{len(pins)} pins on {len(ctx.drawing.sheets)} sheets")]
+    with ThreadPoolExecutor(6) as ex:
+        for r in ex.map(lambda f: f(), (simulate, lint, switch, spice, synth, schematic)):
             res += r
     if fpga:
         from .backends import gowin

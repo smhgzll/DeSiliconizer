@@ -5,7 +5,9 @@ parties add formats with ``@backend("name", "what it writes")``; nothing else ne
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Callable
 
@@ -21,6 +23,23 @@ class Context:
     result: object = None               # pipeline.Result with the image data
     clock_hz: float = 27e6
     checks: list = field(default_factory=list)
+
+    @cached_property
+    def about(self):
+        """What somebody wrote by hand about the blocks of this chip: ``blocks.json`` in the project folder."""
+        project = getattr(self.result, "project", None)
+        p = Path(project.folder) / "blocks.json" if project is not None else None
+        return json.loads(p.read_text(encoding="utf-8")) if p is not None and p.exists() else None
+
+    @cached_property
+    def drawing(self):
+        """The circuit on sheets, see ``sheets.py``. SVG, KiCad and the browser page show the same one."""
+        from ..recon.elements import build_elements
+        from ..recon.model import build_model
+        from . import sheets
+        if self.model is None:
+            self.model = build_model(self.design, self.logic)
+        return sheets.draw(self.design, build_elements(self.design, self.logic, self.model), self.about)
 
 
 @dataclass
@@ -38,7 +57,7 @@ def backend(name, about):
 
 
 def load_all():
-    from . import chipsim, gds, gowin, schematic, spice, verilog      # noqa: F401
+    from . import chipsim, gds, gowin, kicad, schematic, spice, verilog      # noqa: F401
     return REGISTRY
 
 

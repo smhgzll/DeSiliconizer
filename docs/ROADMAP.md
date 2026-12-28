@@ -11,7 +11,9 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 - **Nets with half a driver or none** (19 and 6). The second die is undamaged, so most of this is due to the program.
 - **The oscillator.** It needs resistors, which the program does not model. Its net therefore counts as undriven and the clock
   has to be given. The large plate at (1670, 6137) is its capacitor.
-- **Names for the blocks.** Tone register, length counter and scale ROM work, but are only reported as flip-flops and gates.
+- **Names for the blocks.** The names on the page and in the schematic are written by hand (`blocks.json`). The program itself finds only flip-flops,
+  gates, counters and arrays.
+- **The sixth stage of the program counter** and the oscillator are drawn as single transistors and gates, because no rule fits them.
 - **One photograph alone is not enough.** The damaged die still gives 27 % of the nets and no melody.
 - **A photograph with the metal removed** would settle the colours and most crossings.
 
@@ -30,4 +32,5 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 - **SPICE simulation over time.** The netlist loads, but nothing beyond the operating point has been run.
 - **Clock timing.** The own simulator treats clock nets as fast, so it cannot find a clock driver that is too weak.
 - **A test on the FPGA board.**
+- **The schematic in the desktop application** is still the older, crowded one. Page, SVG and KiCad show the new sheets.
 - **VHDL and SystemVerilog backends.**

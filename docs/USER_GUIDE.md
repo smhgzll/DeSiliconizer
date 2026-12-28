@@ -91,7 +91,24 @@ desiliconizer view projects/mychip
 ```
 
 This opens `output/chipsim/index.html` (in the desktop application: Analysis > Run in the browser). The page works
-without a network. Wires are coloured by their level while the extracted transistors switch.
+without a network. It shows the same running chip in three ways; the buttons at the top left or the keys 1 to 3 switch between them.
+
+| View | Shows | Good for |
+|---|---|---|
+| **Blocks** | The parts of the chip and the arrows between them. A part lights up while its transistors switch | Seeing how the chip works |
+| **Schematic** | Gates, flip-flops and wires, one sheet per block, coloured by their level | Seeing what a part does |
+| **Layout** | Metal, silicon and transistors where they lie on the die | Checking the reading, changing the circuit |
+
+- In **Blocks**, click a part to read what it does. From there you can open its schematic or go to its place on the chip.
+- In **Schematic**, click a gate or a wire. A name in a box leads to another sheet: click it to go there. `/DIV3` means DIV3 inverted.
+- In **Layout**, click a transistor. The panel shows the gate it belongs to.
+
+**Blocks** needs a description of the chip, which is written by hand: see [Describe the blocks](#describe-the-blocks). Without one the page opens
+in the layout, and the sheets of the schematic are divided by how closely the gates are connected.
+
+The schematic shows the chip as it was read. If you change the layout, the colours follow the changed circuit, the drawing does not.
+
+### The layout
 
 The page draws the chip with **standard parts**: wires, strips, contacts and gates of a few fixed sizes, on the grid the chip was
 drawn on. The grid is measured in the photograph (1 µm for the UM66T). Under **Drawing** you can switch to the shapes as they were read
@@ -105,6 +122,13 @@ from the photo, or colour the layers instead of the signals. The standard drawin
 - **Show only what moved recently** greys out everything that stands still.
 - Pink nets are tied to power and ground at once, grey nets are driven by nothing. Both usually point to
   a reading error, so this page is a good place to look for them.
+
+### Describe the blocks
+
+Put a file `blocks.json` into the project folder; `projects/um66t-19l/blocks.json` is an example. It lists the blocks with a name, a short text, their
+position in the diagram and their outlines on the die (`boxes`, in pixels of the photograph), and the arrows between them. `prefix` names
+the bits of the registers and memories in a block, `signals` names single wires by a transistor whose gate they reach. The program puts every gate into the
+block it lies in. Names and texts are marked as written by hand on the page. Then write the files again with `desiliconizer run`.
 
 ### Change the circuit
 
@@ -180,6 +204,17 @@ desiliconizer play projects/mychip --clock osc --hz 44830 --pulse power_on --out
 
 With a C++ compiler the simulator is built once and runs fast (three million clock edges of the UM66T in about 80 seconds).
 Without one, Python does the same work much more slowly.
+
+## The schematic in KiCad
+
+`output/kicad/` is a KiCad project (version 8 or later): an overview page and one page per block, with its own symbols. Open the `.kicad_pro` file.
+If KiCad is installed, the same pages are written as a PDF, and KiCad's own netlist is compared with ours. `output/schematic.svg` shows all sheets in
+one picture, `output/schematic/` has them one by one.
+
+- Dashed symbols in the SVG files were read with little confidence. In KiCad the confidence is a field of every symbol.
+- Transistors that never conduct or lead nowhere are not drawn. The page says so when you click one.
+- KiCad's rule check reports inputs that nothing drives. Those are the open points of the analysis, not mistakes of the drawing.
+- There is no Eagle or Proteus (ISIS) output.
 
 ## 6. Read the results honestly
 

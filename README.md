@@ -1,14 +1,14 @@
 # DeSiliconizer
 
 **From Silicon to Source.** DeSiliconizer extracts transistors, connections and logic gates from die photographs of
-old metal-gate CMOS chips with one metal layer, and writes a netlist, a schematic and Verilog.
+old metal-gate CMOS chips with one metal layer, and writes a netlist, a schematic for KiCad and Verilog.
 
 It is at an early stage (0.1) and has been tried on one real chip, the UM66T melody chip. The 1,701 transistors
 extracted from photographs of two dies play its melody, "Für Elise", in simulation
 ([WAV, 3 MB](projects/um66t-19l/melody.wav)). The generated Verilog does not play it yet.
 
-**[Try it in your browser](https://smhgzll.github.io/DeSiliconizer/)**: press **Listen** and watch the transistors play the melody, or press **Melody** and write
-another one into the chip. Nothing to install.
+**[Try it in your browser](https://smhgzll.github.io/DeSiliconizer/)**: press **Listen** and watch which part of the chip works when, or press **Melody** and write
+another tune into it. Nothing to install.
 
 ![The chip as the program sees it](docs/images/um66t_extracted.png)
 
@@ -57,10 +57,15 @@ The tune is set by the metal layer alone. The maker could sell the same chip wit
 | Program counter | Steps through the 64 notes | 5 of 6 stages found as a counter, all 64 addresses are reached |
 | Melody ROM | Holds pitch and length of every note | Found as an array, 384 of 384 bits read right |
 | Scale ROM | Turns the pitch code into a start value | Found as an array, all pitches right |
-| Tone generator | Makes the tone | Works, but is reported as single storage cells |
+| Tone generator | Makes the tone | Works, drawn as a 7-bit shift register with feedback |
 | Rhythm ROM and beat generator | Set the length of a note | Work, the 4-bit shift register was found |
 | Tempo generator | Sets the overall speed | Works, found as two halves |
 | Control logic and output | Start, next note, end, loudspeaker | Work for this melody. Pause, mode and test pins are not examined |
+
+The program also draws the circuit with ordinary symbols, one sheet per block. This is the tone generator: seven flip-flops in a row, each with a
+selector in front that loads the start value (`SCALE`) or passes the bit before it.
+
+![Schematic of the tone generator](docs/images/tone_schematic.svg)
 
 One stage of the clock divider, as extracted. A transistor sits wherever a widened piece of metal covers the gap between two silicon areas:
 
@@ -77,9 +82,9 @@ One stage of the clock divider, as extracted. A transistor sits wherever a widen
 | To Verilog | Is written, but 34 nets are open and it does not play the melody yet |
 | To an FPGA | A bitstream was built, but never tried on a board. Postponed |
 
-[![The transistors running in the browser](docs/images/browser.png)](https://smhgzll.github.io/DeSiliconizer/)
+[![The chip playing in the browser as a block diagram](docs/images/browser.png)](https://smhgzll.github.io/DeSiliconizer/)
 
-*The [demo page](https://smhgzll.github.io/DeSiliconizer/), which `desiliconizer view` also opens on your computer. The transistors run in the browser at the speed of the chip, and you hear what they put out.*
+*The [demo page](https://smhgzll.github.io/DeSiliconizer/), which `desiliconizer view` also opens on your computer. The transistors run in the browser at the speed of the chip, and you hear what they put out. A part of the diagram lights up while its transistors switch. The names and the arrangement of the parts are written by hand. The same page also shows the schematic and the layout.*
 
 You can also change the circuit there: cut and draw wires, place transistors, save your edits, export a netlist. The melody editor
 rewires the gates of the ROM, as the factory did for each version of the chip. In a test with three known tunes, the original and
@@ -108,7 +113,7 @@ is read badly: 1 of 7. All figures, and how to repeat them, are in [docs/BENCHMA
 For the UM66T:
 
 - **Melody in Verilog.** The ROM lines are charged first and read afterwards, which the logic recognition does not understand yet.
-- **Names for the larger blocks**, such as the tone generator.
+- **Finding the larger blocks**, such as the tone generator, by program. Their names and outlines are written by hand so far.
 - **25 nets with half a driver or none.** Most of these are probably errors of the program.
 - **A model of the oscillator**, so that the clock no longer has to be given.
 
@@ -134,7 +139,7 @@ desiliconizer info          # shows which external tools were found
 
 These tools are optional and only used for checks and FPGA builds: Yosys, Icarus Verilog, Verilator,
 nextpnr-himbaechel and gowin_pack (all part of
-[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build)), and ngspice.
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build)), ngspice and KiCad.
 
 ## Quick start
 
@@ -178,8 +183,10 @@ With your own chip, see the [user guide](docs/USER_GUIDE.md).
 | `gate_level.v` | Logic that follows directly from the transistors |
 | `reconstructed_rtl.v` | Registers in readable form. **Inferred**, and checked against `gate_level.v` |
 | `testbench.v` | Compares the two Verilog files |
-| `layout.gds`, `schematic.svg` | Layout for KLayout and others, and a drawn schematic |
-| `chipsim/index.html` | The transistors running in your browser, drawn on the layout, with live sound; also files for ChipSim |
+| `kicad/` | The schematic as a KiCad project, one page per block. Also as a PDF if KiCad is installed |
+| `schematic.svg`, `schematic/` | The same sheets as pictures |
+| `layout.gds` | Layout for KLayout and others |
+| `chipsim/index.html` | The chip running in your browser as block diagram, schematic and layout, with live sound; also files for ChipSim |
 | `fpga/gowin/` | Project for the Sipeed Tang Primer 20K, for Gowin EDA or open tools |
 | `verification_report.html` | Every check with its result, and all open points |
 

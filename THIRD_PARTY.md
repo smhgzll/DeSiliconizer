@@ -25,12 +25,14 @@ DeSiliconizer contains no code copied from other projects.
 | Verilator | LGPL-3.0 or Artistic-2.0 | Lint |
 | ngspice | BSD-3-Clause and others | SPICE check |
 | openFPGALoader | Apache-2.0 | Loading the board |
+| KiCad (`kicad-cli`) | GPL-3.0-or-later | PDF of the schematic, check of its netlist |
 
 ## Ideas
 
 The switch-level simulator follows the published method of visual6502's `chipsim.js`; it was written anew,
 and so was the browser page. The files `segdefs.js`, `transdefs.js` and `nodenames.js` follow the format written by
 chipsim-tools (BSD-2-Clause); no code was taken from either project.
+The symbols of the schematic were drawn for this project; none come from KiCad's libraries.
 See [docs/RESEARCH.md](docs/RESEARCH.md) for all projects and papers that were studied.
 
 ## Melodies in the browser page

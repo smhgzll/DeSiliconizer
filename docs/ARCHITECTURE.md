@@ -145,7 +145,14 @@ returns a `Design`, and select it in `pipeline.run`. Everything after `Design` c
 
 **Another output format.** Add a module to `backends/` and register it as described in `backends/__init__.py`.
 
-**The browser page.** `backends/chipsim.py` writes the data, `backends/chipsim_viewer/` is the page. `sim.js` repeats
+**The schematic.** `recon/elements.py` turns the logic model into symbols: every transistor belongs to exactly one, or to a list of those not drawn.
+`backends/symbols.py` has their shapes on a grid of 1.27 mm, `backends/sheets.py` places them: columns from left to right, short forward connections as
+wires, everything else as labels. The result is plain geometry. `backends/drawing.py` makes SVG from it, `backends/kicad.py` a KiCad project, and
+`sheets.js` carries it to the page. `tests/test_schematic.py` checks the drawn wires against the nets, the symbols against the switch-level simulator, and
+KiCad's netlist against ours. What is written by hand about a chip is in `blocks.json` of its project and nowhere in the code.
+
+**The browser page.** `views.js` switches between blocks, schematic and layout, `blocks.js` and `schematic.js` draw the first two, `viewer.js` the layout.
+`backends/chipsim.py` writes the data, `backends/chipsim_viewer/` is the page. `sim.js` repeats
 `verify/emulate.py` in JavaScript, and `tests/test_chipsim.py` runs both on the same circuits. Change them together.
 
 **The standard drawing.** `backends/layout.py` finds the grid of the die from the edges of its thin wires, cuts the metal and the
