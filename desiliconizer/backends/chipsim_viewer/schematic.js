@@ -100,7 +100,7 @@ const schematic = views ? (() => {
     }
   }, true);
   document.addEventListener("keydown", e => {
-    if (views.now !== "schematic" || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (views.now !== "schematic" || page.typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     const [w, h] = room(), f = {f: fit, F: fit, "+": () => zoom(1.4, w / 2, h / 2), "-": () => zoom(1 / 1.4, w / 2, h / 2)}[e.key];
     if (f) { e.preventDefault(); e.stopPropagation(); f(); }
   }, true);

@@ -432,8 +432,10 @@ const page = (() => {
   for (const q of ["#speed", "#photo", "#active", "#metal", "#diff", "#chan"]) $(q).addEventListener("input", words);
   $("#style").onchange = () => { under = []; pick(null); wire(); dirty = true; if (!standard()) setTool(null); };
   $("#paint").onchange = () => { const q = $("#paint").value === "layers"; $("#levelkey").hidden = q; $("#layerkey").hidden = !q; dirty = true; };
+  // does this key belong to the field that has the focus? A box takes only the space bar, the other keys keep working after a click on it
+  const typing = e => e.target.type === "checkbox" ? e.key === " " : /INPUT|SELECT|TEXTAREA/.test(e.target.tagName);
   document.addEventListener("keydown", e => {
-    if (e.defaultPrevented || /INPUT|SELECT|TEXTAREA|BUTTON/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.defaultPrevented || typing(e) || e.target.tagName === "BUTTON" || e.ctrlKey || e.metaKey || e.altKey) return;
     if (tool && tool.key && tool.key(e.key)) { e.preventDefault(); dirty = true; return; }
     const f = {" ": () => setRun(!running), ".": step, r: restart, R: restart, l: () => listen(!listening), L: () => listen(!listening), f: () => frame([0, 0, W, H]), F: () => frame([0, 0, W, H]), "+": () => mid(1.5), "-": () => mid(1 / 1.5), Escape: () => tool ? setTool(null) : pick(null)}[e.key];
     if (f) { e.preventDefault(); f(); }
@@ -494,7 +496,7 @@ const page = (() => {
   })(before);
   const level = n => ({v: sim.v[n] || 0, flips: flips[n] || 0, state: n >= sim.n ? "loose" : busy && busy[n] ? "busy" : isRail(n) ? (n === chip.vdd ? "h" : "") : !holds ? "" : holds[n] >= 3 ? "fight" : holds[n] === 2 ? "loose" : sim.v[n] ? "h" : ""});
   const where = (x, y) => [view.x + view.s * (origin[0] + unit * x), view.y + view.s * (origin[1] + unit * y)];           // grid units to pixels of the canvas
-  return {$, circuit, where, frame: b => frame(b, 0), chip, name, isRail, um, unit, toPx, esc, player, say, pick, rebuild, listen, restart, setTool, around, slot, frames, chosen, toolChange, extra, outline, standard, first, level, playing, describe, append,
+  return {$, typing, circuit, where, frame: b => frame(b, 0), chip, name, isRail, um, unit, toPx, esc, player, say, pick, rebuild, listen, restart, setTool, around, slot, frames, chosen, toolChange, extra, outline, standard, first, level, playing, describe, append,
     cover(on) { covered = on; dirty = true; if (!picked) pick(null); }, mark(b) { marked = b; dirty = true; }, get ticks() { return ticks; },
     get picked() { return picked; }, get devices() { return devices; }, get listening() { return listening; }, get voice() { return voice; }, get tool() { return tool; },
     redraw() { dirty = true; }, showStandard() { if (!standard()) { $("#style").value = "standard"; $("#style").onchange(); } }};

@@ -199,7 +199,7 @@ const editor = (() => {
   for (const b of document.querySelectorAll("[data-tool]")) b.onclick = () => use(TOOLS[b.dataset.tool]);
   $("#undo").onclick = undo; $("#redo").onclick = redo; $("#remove").onclick = remove;
   document.addEventListener("keydown", e => {
-    const typing = /INPUT|SELECT|TEXTAREA/.test(e.target.tagName), k = e.key.toLowerCase();
+    const typing = page.typing(e), k = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey) {
       const f = {z: e.shiftKey ? redo : undo, y: redo, s: FILE.save}[k];
       if (f && !(typing && k !== "s")) { e.preventDefault(); f(); }
