@@ -147,7 +147,7 @@ const roll = (() => {
     fresh(); page.redraw();
   }
   $("#melody").onclick = () => show($("#roll").hidden);
-  document.addEventListener("keydown", e => { if (/^m$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && !/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) show($("#roll").hidden); });
+  document.addEventListener("keydown", e => { if (/^m$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && !page.typing(e)) show($("#roll").hidden); });
   new ResizeObserver(() => page.redraw()).observe(view);
   editor.listeners.push(sync);
   sync();

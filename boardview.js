@@ -426,7 +426,7 @@ const board3d = typeof views !== "undefined" && views && typeof board !== "undef
   cv.addEventListener("pointerup", e => { const q = up(e); if (q && far <= 5 && !q.slide && e.button === 0) { mine = true; take(under(...spot(e))); mine = false; } });
   cv.addEventListener("dblclick", e => { const at = ground(goal, ...spot(e)); if (at) { zoom(goal.dist > 60 ? goal.dist / 45 : 1.6, ...spot(e)); wake(); } });
   document.addEventListener("keydown", e => {
-    if (views.now !== "board" || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (views.now !== "board" || page.typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     const [w, h] = size(), f = {f: fit, F: fit, "+": () => zoom(1.4, w / 2, h / 2), "-": () => zoom(1 / 1.4, w / 2, h / 2), ArrowLeft: () => turn(-25, 0), ArrowRight: () => turn(25, 0), ArrowUp: () => turn(0, -20), ArrowDown: () => turn(0, 20)}[e.key];
     if (f) { e.preventDefault(); e.stopPropagation(); f(); wake(); }
   }, true);

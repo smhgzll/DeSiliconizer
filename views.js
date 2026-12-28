@@ -102,7 +102,7 @@ const views = (() => {
     place(w[0] === "e" ? [S.elements[+w.slice(1)].box] : S.blocks.find(b => b.id === w.slice(1)).boxes);
   });
   document.addEventListener("keydown", e => {
-    if (e.defaultPrevented || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.defaultPrevented || page.typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     const v = {1: "blocks", 2: "schematic", 3: "layout", 4: "board"}[e.key];
     if (v) { e.preventDefault(); show(v); }
   });
