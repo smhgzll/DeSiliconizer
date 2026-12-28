@@ -1,4 +1,4 @@
-// Three ways to look at the same chip: the block diagram, the schematic, the layout. `sheets` (sheets.js) holds the first two.
+// Four ways to look at the same chip: the block diagram, the schematic, the layout, the circuit board. `sheets` (sheets.js) holds the first two, `board` (board.js) the last.
 // This file switches between them and explains blocks, symbols and nets in the side panel.
 "use strict";
 const views = (() => {
@@ -82,11 +82,11 @@ const views = (() => {
 
   // ---- switching
   function show(name) {
-    if (name === now || name === "blocks" && !S.given) return;                    // nobody has described the parts of this chip
+    if (name === now || document.querySelector(`[data-view="${name}"]`).hidden) return;   // nobody has described the parts of this chip, or no board was drawn
     now = name;
     for (const b of document.querySelectorAll("[data-view]")) { b.classList.toggle("on", b.dataset.view === name); b.setAttribute("aria-pressed", b.dataset.view === name); }
     document.body.dataset.view = name;
-    $("#diagram").hidden = name !== "blocks"; $("#schem").hidden = name !== "schematic";
+    $("#diagram").hidden = name !== "blocks"; $("#schem").hidden = name !== "schematic"; $("#board").hidden = name !== "board";
     page.cover(name !== "layout");
     if (name !== "layout" && page.tool) page.setTool(null);
     for (const f of watch) f(name);
@@ -94,7 +94,7 @@ const views = (() => {
   }
   function place(boxes) { show("layout"); const b = boxes.reduce((a, q) => [Math.min(a[0], q[0]), Math.min(a[1], q[1]), Math.max(a[2], q[2]), Math.max(a[3], q[3])]); page.around(b); page.mark(boxes); }
   document.addEventListener("click", e => {
-    const q = e.target.closest("[data-view],[data-place]");
+    const q = e.target.closest("button[data-view],[data-place]");
     if (!q) return;
     e.preventDefault();
     if (q.dataset.view) return show(q.dataset.view);
@@ -103,7 +103,7 @@ const views = (() => {
   });
   document.addEventListener("keydown", e => {
     if (e.defaultPrevented || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
-    const v = {1: "blocks", 2: "schematic", 3: "layout"}[e.key];
+    const v = {1: "blocks", 2: "schematic", 3: "layout", 4: "board"}[e.key];
     if (v) { e.preventDefault(); show(v); }
   });
   page.chosen.push(p => { if (p && now === "blocks" && (p.net !== undefined || p.device !== undefined)) show("layout"); });

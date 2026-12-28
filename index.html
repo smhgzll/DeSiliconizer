@@ -29,9 +29,11 @@
   #rolltext p { margin: 0; } .bad { color: #ff8dbd; }
   textarea { font: 13px/1.5 ui-monospace, monospace; color: var(--text); background: #14161a; border: 1px solid #454b58; border-radius: 6px; padding: 6px 8px; width: 100%; }
   #views, #edittools, #filetools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; } #views { gap: 0; margin-right: 8px; } #views button { border-radius: 0; margin-left: -1px; } #views button:first-child { border-radius: 6px 0 0 6px; } #views button:last-child { border-radius: 0 6px 6px 0; }
-  body:not([data-view=layout])[data-view] :is(#edittools, #options, #where, #drawing) { display: none; } body[data-view=blocks] :is(#zoom, #scope, .expert) { display: none; } aside #more h2:first-child { margin-top: 14px; }
+  body:not([data-view=layout])[data-view] :is(#edittools, #options, #where, #drawing) { display: none; } body[data-view=blocks] :is(#zoom, #scope, .expert) { display: none; } body[data-view=board] #scope { display: none; } aside #more h2:first-child { margin-top: 14px; }
   .cover { position: absolute; inset: 0; background: #191c21; display: flex; flex-direction: column; } .cover .head { display: flex; gap: 12px; align-items: center; padding: 9px 14px 0; color: var(--dim); } .cover .head label { margin: 0; } .cover .head label > span { min-width: 0; } .cover .head select { width: auto; }
-  .cover > svg { flex: 1; min-height: 0; width: 100%; } #listen2 { min-width: 150px; font-weight: 600; color: #1b1400; background: var(--high); border-color: var(--high); flex: none; } #listen2.on { background: #2a2e37; color: var(--text); border-color: #454b58; }
+  #board .head { flex-wrap: wrap; padding-bottom: 9px; } #board .stage { position: relative; flex: 1; min-height: 0; } #board canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; outline-offset: -3px; } #board canvas:active { cursor: grabbing; }
+  #board .hint { padding: 7px 210px 7px 14px; font-size: 13px; color: var(--dim); } #board .hint p { margin: 1px 0; } #board .sorry { padding: 20px; } .lamp.body { border-radius: 2px; background: #f3e8cc; } #board .lamp.rail { background: #766854; }
+  .cover > svg { flex: 1; min-height: 0; width: 100%; } .listenbig { min-width: 150px; font-weight: 600; color: #1b1400; background: var(--high); border-color: var(--high); flex: none; } .listenbig.on { background: #2a2e37; color: var(--text); border-color: #454b58; }
   #diagram text { font: 12.5px system-ui, sans-serif; fill: #b9c0cc; } #diagram .name { font-size: 15.5px; font-weight: 650; fill: #f1f3f6; } #diagram .name, #diagram .sub { text-anchor: middle; }
   #diagram .block { cursor: pointer; outline: none; } #diagram .back { fill: #1e2c26; stroke: #4aa777; stroke-width: 1.5; } #diagram .analog .back { fill: #2f271c; stroke: #d3924a; stroke-dasharray: 6 4; } #diagram .open .back { fill: #24272e; stroke: #868fa0; stroke-dasharray: 6 4; }
   #diagram .glow { fill: #ffb52e2e; stroke: var(--high); stroke-width: 3; opacity: 0; transition: opacity .4s ease-out; } #diagram .ring { fill: none; stroke: none; } #diagram .sel .ring, #diagram .block:focus-visible .ring { stroke: #fff; stroke-width: 1.5; } #diagram .block:hover .back { filter: brightness(1.25); }
@@ -66,14 +68,15 @@
   .lamp.busy { background: #f3e3b3; } #listen { min-width: 120px; } #tone { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .key span { white-space: nowrap; margin-right: 10px; }
   a { color: #8fc0ff; } ul { margin: 6px 0; padding-left: 18px; } li { margin: 2px 0; }
-  @media (max-width: 820px) { body { display: block; overflow-y: auto; } #die { height: 55vh; } #roll { grid-template: auto 200px auto / minmax(0, 1fr); height: auto; } #rolltools { grid-column: 1; } #rolltext textarea { min-height: 110px; } aside { grid-column: 1; border-left: 0; } }
+  @media (max-width: 820px) { body { display: block; overflow-y: auto; } #die { height: 55vh; } #roll { grid-template: auto 200px auto / minmax(0, 1fr); height: auto; } #rolltools { grid-column: 1; } #rolltext textarea { min-height: 110px; } aside { grid-column: 1; border-left: 0; }
+    body[data-view=board] #die { height: 92vh; } #board .hint { padding: 6px 10px 48px; font-size: 12px; } #board .head { gap: 6px 10px; } #board select { max-width: 150px; } }
   @media (max-height: 850px) { body[data-view=schematic] #scope { display: none; } }
 </style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='3' y='3' width='10' height='10' rx='1.5' fill='%23ffb62e'/%3E%3Cpath d='M0 5.5h3M0 10.5h3M13 5.5h3M13 10.5h3M5.5 0v3M10.5 0v3M5.5 13v3M10.5 13v3' stroke='%23888' stroke-width='1.4'/%3E%3C/svg%3E">
 </head>
 <body>
 <div id="tools" role="toolbar" aria-label="Tools">
-  <span id="views" hidden><button data-view="blocks" title="What the parts do (1)">Blocks</button><button data-view="schematic" title="Gates and wires (2)">Schematic</button><button data-view="layout" class="on" title="The silicon (3)">Layout</button></span>
+  <span id="views" hidden><button data-view="blocks" title="What the parts do (1)">Blocks</button><button data-view="schematic" title="Gates and wires (2)">Schematic</button><button data-view="layout" class="on" title="The silicon (3)">Layout</button><button data-view="board" title="The chip as a circuit board in 3D (4)" hidden>Board</button></span>
   <span id="edittools" hidden>
   <button data-tool="select" title="Select and move the view (V)">Select</button>
   <button data-tool="wire" title="Draw a wire (W)">Wire</button>
@@ -99,6 +102,7 @@
   <canvas aria-label="Layout of the chip, coloured by the state of every net"></canvas>
   <div id="diagram" class="cover" hidden></div>
   <div id="schem" class="cover" hidden></div>
+  <div id="board" class="cover" hidden></div>
   <div id="zoom"><button data-do="in" title="Zoom in (+)">+</button><button data-do="out" title="Zoom out (-)">&minus;</button><button data-do="fit" title="Show all (F)">Show all</button></div>
   <div id="options" hidden></div>
   <div id="where"></div><div id="say" role="status" hidden></div>
@@ -179,6 +183,7 @@
 <script src="layout.js"></script>
 <script src="program.js"></script>
 <script src="sheets.js"></script>
+<script src="board.js"></script>
 <script src="sim.js"></script>
 <script src="player.js"></script>
 <script src="circuit.js"></script>
@@ -189,6 +194,7 @@
 <script src="roll.js"></script>
 <script src="views.js"></script>
 <script src="blocks.js"></script>
+<script src="boardview.js"></script>
 <script src="schematic.js"></script>
 </body>
 </html>

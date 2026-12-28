@@ -16,7 +16,7 @@ const diagram = views && sheets.given ? (() => {
       + b.lamps.map((n, i) => `<circle class="lampdot" cx="${x + (i - (live - 1) / 2) * 13}" cy="${y + 49}" r="4"/>`).join("") + "</g>";
   };
   const key = [["works", "works in the simulation"], ["analog", "analog: the page gives its clock"], ["open", "not examined yet"]];
-  $("#diagram").innerHTML = `<div class="head"><button id="listen2" ${page.player ? "" : "hidden"}>Listen to the chip</button><span>The parts light up while they work. Click one to see what it does.</span></div>`
+  $("#diagram").innerHTML = `<div class="head"><button class="listenbig" id="listen2" ${page.player ? "" : "hidden"}>Listen to the chip</button><span>The parts light up while they work. Click one to see what it does.</span></div>`
     + `<svg viewBox="0 10 ${w} ${h + 22}" role="group" aria-label="Block diagram">${S.arrows.map(arrow).join("")}${S.blocks.map(block).join("")}`
     + key.map(([k, t], i) => `<g class="block ${k}"><rect class="back" x="${20 + i * 240}" y="${h + 6}" width="22" height="13" rx="3"/><text class="legend" x="${50 + i * 240}" y="${h + 17}">${t}</text></g>`).join("") + "</svg>";
   const at = new Map(S.blocks.map(b => [b.id, $(`#diagram [data-block="${b.id}"]`)])), lines = S.arrows.map((a, i) => $(`#diagram [data-arrow="${i}"]`));
