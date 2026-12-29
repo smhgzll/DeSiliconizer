@@ -205,6 +205,9 @@ def fit_colour_model(f: Features, seeds, lab=None, near=None, lent=False):
             if len(q) >= 40:
                 mu[c, i], sd[c, i] = np.median(q, 0), np.maximum(q.std(0), 2.5)
                 have.append(i)
+        if not have:                                         # small samples, spread over all distances
+            i = int(np.bincount(v[:, 3].astype(int), minlength=NK).argmax())
+            mu[c, i], sd[c, i], have = np.median(v[:, :3], 0), np.maximum(v[:, :3].std(0), 2.5), [i]
         for i in range(NK):
             if i not in have:
                 j = min(have, key=lambda h: abs(h - i))
@@ -1047,9 +1050,12 @@ def _found_samples(f: Features, ridge, line_thr):
     runs = find_runs(tiles, f.metal)
     at = np.flatnonzero((runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= 16) & (runs.length >= 8))
     black = oxide.black_level(oxide.outline_darkness(light, runs, at), np.minimum(runs.length[at], 60))
-    tiles, st, _, runs, thick, opened, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, (odd < KNOWN_COLOUR) & (f.ridge <= line_thr), black)
+    clear = (odd < KNOWN_COLOUR) & (f.ridge <= line_thr)
+    if black is not None:
+        black = oxide.learned_level(light, tiles, st, runs, which, clear, colour_samples(f.lab, f.dist, f.metal, boxes), black)
+    tiles, st, _, runs, thick, opened, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, clear, black)
     seen = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr)
-    lines = unaided.outlines(runs, lambda at: oxide.outline_darkness(light, runs, at), seen.colour)
+    lines = unaided.outlines(runs, lambda at: oxide.outline_darkness(light, runs, at), seen.colour, f.lab, tiles)
     kind = unaided.n_or_p_silicon(seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use, unaided.three_parts(runs, seen.colour, seen.count, thick, st))
     if opened is not None:
         kind = _likely_types(f, kind, tiles, thick, opened, _facing_rows(f, thick, tiles, black))

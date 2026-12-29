@@ -295,14 +295,14 @@ their terms do not allow it or are not known. A gate counts as complete if it ha
 **RCA CD4035A, a 4-stage shift register.** The rules for chips with few colours were developed on this photograph, so these
 numbers show what the method can do, not how it does on an unknown chip.
 
-| | 103 colour samples by hand | No samples |
-|---|---|---|
-| Transistors (NMOS / PMOS) | 99 / 113 (97 / 110 in the version before) | 91 / 121 (89 / 119) |
-| Transistors of the earlier run with samples that are found | | 183 of 207 (184) |
-| Complete gates | 38 (38) | 30 (31) |
-| Nets without a driver | 27 (26) | 29 (25) |
-| Area with the same type, p or n, as with samples | | 98 % |
-| Area on the same side of the wells as with samples | | 96 % |
+| | 103 colour samples by hand | No samples | No samples, the version before |
+|---|---|---|---|
+| Transistors (NMOS / PMOS) | 99 / 113 | 96 / 115 | 91 / 121 |
+| Transistors of the earlier run with samples that are found | | 175 of 207 | 183 of 207 |
+| Complete gates | 38 | 25 | 30 |
+| Nets without a driver | 27 | 24 | 29 |
+| Area with the same type, p or n, as with samples | | 97 % | 98 % |
+| Area on the same side of the wells as with samples | | 96 % | 96 % |
 
 In an earlier version of the run with samples, 179 of 184 transistors counted by eye in the four stages were found, and 7 were false. **The chip
 does not run in simulation**: the driver of its clock line, among others, is not found.
@@ -311,48 +311,86 @@ does not run in simulation**: the driver of its clock line, among others, is not
 
 | Chip | Transistors (NMOS / PMOS) | The version before | Complete gates |
 |---|---|---|---|
-| CD4035BK, pale photograph | 79 / 145 | 54 / 242 | 1 (0 before) |
-| CD4000 | 0 / 54 | 2 / 200 | 0 |
-| K561IE11 | 0 / 127 | 0 / 127 | 0 |
-| MC14534 | 387 / 157 | 387 / 157 | 0 |
+| CD4046, a PLL | 112 / 149 | none | 3 (0 before) |
+| CD4035BK, pale photograph | 85 / 119 | 79 / 145 | 5 (1 before) |
+| CD4000 | 3 / 7 | 0 / 54 | 0 |
+| CD4011, at 0.6 of its size | 0 / 29 | 71 / 5 at full size | 0 |
+| HCF4056 | 0 / 171 | 23 / 6 | 0 |
+| K561IE11 | 189 / 12 | 0 / 127 | 0 |
+| MC14534 | 324 / 163 | 387 / 157 | 2 (0 before) |
 | V4001, 1 megapixel | none | none | 0 |
-| **CD4516, blind test** | **103 / 8** | **88 / 2** | **0** |
+| **CD4516, blind test** | **50 / 190** | **103 / 8** | **4 (0 before)** |
 
-No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": not yet.
-None of these results is usable yet. The CD4035BK got much better, as shown below; the fewer transistors of the CD4000 are fewer false
-ones, and its NMOS are missing because its wells are. A CMOS chip has about as many NMOS as PMOS
-transistors; the program now says so itself where one type is nearly missing (`uneven_types`).
+No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": it
+begins to. Four inverters are complete, and 73 nets have no driver. Whether the four are right has not been checked, and neither have
+the gates of the MC14534. None of these results is usable yet. A CMOS chip has about as many NMOS as PMOS
+transistors; the program says so itself where one type is nearly missing (`uneven_types`).
+
+**A chip with known answers: the CD4046.** Zeptobars shows the same die three times: whole, with the metal etched away, and with the
+oxide etched away too. Without metal the contacts show as pits and the gates do not; without oxide p and n silicon have
+different colours. That gives answers that do not come from this program: 159 gates, 232 contacts, and the type of 83 % of the silicon.
+The bare photographs are used for measuring only. The program sees the whole die alone.
+
+| | The version before | Now |
+|---|---|---|
+| Gates that become a transistor, of 159 | 0 | 144 |
+| Contacts taken for a transistor, of 232 | 0 | 5 |
+| Area with the right type, on thin oxide | 12 % | 96 % |
+| Area with the right type, on thick oxide | 70 % | 94 % |
+
+Two changes did this. The lightness that parts black lines from faint ones is now learned from every photograph, and p and n are now
+read by a small model that every photograph trains on itself (`segmentation/line_model.py`). The model was developed on this chip and on both
+CD4035, so on these three the numbers show what it can do, not how it does on an unknown chip.
+
+**It costs something on the two CD4035.** The CD4035A without samples has 25 complete gates instead of 30. On the CD4035BK the complete
+gates went from 1 to 5, but fewer of the gates marked by eye are found (table below), and 30 instead of 34 of the 34 PMOS rows lie outside the wells.
 
 **Gate or contact on the CD4035BK.** Over thin oxide the metal of a gate is wide and that of a contact narrow, 18 to 20 px against 12 to 15
 on this photograph, with hardly anything in between. The program knew this rule, but it failed to find the limit here, because it also
 measured wires over thick oxide. In the 66 rows of transistors marked by eye there are 106 bars as wide as a gate:
 
-| | The version before | Now |
-|---|---|---|
-| PMOS gates found, of 85 | 75 | 81 |
-| NMOS gates found, of 21 | 0 | 11 |
-| Transistors with source and drain on one net | 81 | 17 |
-| Nets without a driver | 88 | 52 |
+| | Before the limit was found | The version before | Now |
+|---|---|---|---|
+| PMOS gates found, of 85 | 75 | 81 | 74 |
+| NMOS gates found, of 21 | 0 | 11 | 9 |
+| Transistors with source and drain on one net | 81 | 17 | 15 |
+| Nets without a driver | 88 | 52 | 58 |
 
 The width decides here what counts as a gate, so the table shows how many of them become transistors of the right type, not whether the width
-is right. That was checked by eye on two dozen places. Only one gate is complete, since nearly every net still has a gap somewhere.
-The wells are as good as before: all 34 PMOS rows lie outside and 27 of the 32 NMOS rows inside, and the type is right at 56 of 67 places (57 before).
+is right. That was checked by eye on two dozen places. Of the 32 NMOS rows 28 lie inside the wells (27 before), and the type is right at 56 of 67
+places marked by eye, as before.
 
-**What fails differs from chip to chip.** On the CD4000 and CD4516 the wells are not found. On the K561IE11 the
+The rule does not hold everywhere. On the CD4046 the bare die confirms it (balanced accuracy 0.94). On the CD4011 it is the other way round, the contacts are
+28 to 30 px wide and the gates 21 to 22. The program does not know that yet.
+
+**What fails differs from chip to chip.** On the CD4000 and HCF4056 the wells are not found. On the K561IE11 the
 colours show the glass on top of the chip more than the silicon: one surface is pink beside a wire and green further away.
 
-**Would machine learning do better?** A small trial, on 2026-12-29: is a known place on metal a gate or a contact, judged by a picture of 32 x 32
-pixels in grey? Balanced accuracy, so 0.50 is guessing:
+**Does machine learning help?** It depends on the question. Both trials are from 2026-12-29.
 
-| Asked about | Learned on the two other chips | The same, with the picture scaled per chip | Shown 20 examples of the chip itself |
-|---|---|---|---|
-| UM66T | 0.50 | 0.80 | 0.97 |
-| CD4035A | 0.50 | 0.78 | 0.86 |
-| CD4035BK | 0.50 | 0.58 | 0.95 |
+*Gate or contact: no.* A learner saw pictures of 32 x 32 pixels in grey around places on metal. Balanced accuracy on the CD4046, whose bare die gives
+the answers, so 0.50 is guessing:
 
-What is learned on one chip does not carry over to the next with only three chips to learn from, but a few examples of the chip itself go far.
-The labels come from the rules of this program (from the width of the bars on the CD4035BK), so the trial says how well a learner copies the rules,
-not how well it reads a chip. It used a linear model of scikit-learn; neither it nor any trained weights are part of the program.
+| Taught on | All places | Places where the width is unclear |
+|---|---|---|
+| nothing: the rule of the width | 0.94 | 0.85 |
+| other chips | 0.73 | |
+| the places of this chip that the rule is sure of | 0.92 | 0.76 |
+| 20 places of this chip with the right answer | 0.89 | |
+
+So the rule stays. An earlier trial had looked better for the learner, but its answers came from the rule itself.
+
+*p or n silicon: yes.* What a line between two regions means differs from photograph to photograph. It used to be given as numbers counted on the CD4035A.
+Now each photograph learns it, together with the types of its regions, with nothing but itself to learn from. Share of the regions with the right type before the wells are searched, on
+thin / thick oxide:
+
+| | Fixed numbers | Learned per photograph |
+|---|---|---|
+| CD4046, against the bare die | 0.83 / 0.69 | 0.93 / 0.88 |
+| CD4035A, against samples by hand | 0.96 / 0.90 | 0.98 / 0.92 |
+| CD4035BK, against 65 places marked by eye | 0.92 / 0.88 | 0.92 / 0.88 |
+
+No trained weights are stored or carried from one chip to the next. Everything the model says counts as inferred.
 
 ## What the built-in checks prove
 

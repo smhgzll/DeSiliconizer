@@ -137,6 +137,8 @@ def test_the_wider_transistors_are_pmos_but_equal_ones_say_nothing():
     assert unaided.wider_side(kind, parts(np.full(32, 30))) == 0
     few = tuple(v[:20] for v in parts(wide_n))
     assert unaided.wider_side(kind, few) == 0                # two strips of one side are not enough
+    scraps = np.where(middles < 8, 88, 11)
+    assert unaided.wider_side(kind, parts(scraps)) == 0      # shorter than a wire is wide: contacts to the body, no transistors
 
 
 # --- the choice of p and n ---

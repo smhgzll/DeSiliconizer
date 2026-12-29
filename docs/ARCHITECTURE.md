@@ -137,12 +137,15 @@ minimum cut over what speaks for a well: the ends of gates show the type of the 
 Without samples (`segmentation/unaided.py`):
 
 1. Every photograph is brought to one lightness and one spread of colours first. The limit between black and faint lines is read from the photograph.
+   Where the lines agree better with the colours at another level, that level is taken (`oxide.learned_level`).
 2. Metal is what is brighter than the largest step of lightness, unless it is green or blue.
-3. Regions of like colour form groups. An outline on thick oxide mostly parts opposite types, a step from thick to thin oxide mostly has one type on both sides. The best split of the groups follows from that.
-4. On thin oxide a strip in three parts, two ends of one colour and a middle of another, is body, diffusion, body (`three_parts`).
-5. Steps 3 and 4 are repeated twelve times from different starts and averaged (`n_or_p_silicon`). On a pale photograph a single
-   start went astray about every second time.
-6. Which side is p: the largest region is taken for the n substrate, and the wider transistors for PMOS (`wider_side`), because
+3. On thin oxide a strip in three parts, two ends of one colour and a middle of another, is body, diffusion, body (`three_parts`).
+4. A small model tells p from n silicon (`segmentation/line_model.py`). It learns two things in turns, from this photograph alone: the type of every region, from its
+   lines, strips and colour; and what a line means, from the types. A line is described by its darkness and by the colours right beside it.
+   A logistic regression gives the odds that both sides are of one type, separately for thick oxide, thin oxide and the steps between them.
+5. Where that ends depends on the start. So it starts 72 times and keeps the reading that explains most beyond chance; one type for the whole die would
+   agree with everything and explains nothing. The result is the mean over three ways to group the colours.
+6. Which side is p: the largest region is the open field, which is n substrate, and the wider transistors are PMOS (`wider_side`), because
    holes are slower than electrons. This choice is turned round only if the wells then contradict clearly less
    (`metalgate._likely_types`, `wells.contradiction`).
 7. On a grainy photograph the region counts more than the single pixel (`region_share`).
@@ -153,7 +156,7 @@ drain end. So a bar of metal can be read as field, body and channel. Of two rows
 one lies in a well and the wider one does not. Rows of about equal width, as on the UM66T, say nothing. With samples this is
 left out: the colours are the better evidence there.
 
-The odds in these steps were counted on one chip, the CD4035A.
+The odds of the wells and channels were counted on one chip, the CD4035A. The model starts from odds that fit the CD4035A, CD4035BK and CD4046.
 
 With or without samples, the gates then tell what lies beside them (`channels.beside_gates`). The edges of source and drain cross a gate, so the
 regions change at the same places on both sides of it, and what lies between these places is source or drain. On the CD4035A with samples 95 % of the regions

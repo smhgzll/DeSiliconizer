@@ -48,7 +48,9 @@ Our own image-to-transistor code is therefore necessary. Reuse starts after that
 4. **Repeated cells can repair damage.** The die is scratched, but it has nine divider stages, seven tone
    shift-register stages and two large ROMs. Comparing copies is stronger evidence than guessing at one spot.
 5. **Published neural networks do not fit.** The models and datasets are for electron-microscope
-   images of delayered silicon-gate chips. An own [trial](BENCHMARKS.md#other-real-chips) speaks for a small learner that is taught on each chip anew.
+   images of delayered silicon-gate chips. Own [trials](BENCHMARKS.md#other-real-chips) speak for a small model that each photograph trains on itself.
+6. **Dies photographed with and without metal give known answers.** Zeptobars has the TI [CD4046BE](https://zeptobars.com/en/read/Ti-CD4046BE-CMOS-PLL-Oscillator-VCO-zener) and
+   [CD4011BE](https://zeptobars.com/en/read/Ti-CD4011BE-quad-2-NAND-gate-CMOS) that way. We found no licence there, so the photographs are used for measuring only and are not in this repository.
 
 ## Comparison table
 

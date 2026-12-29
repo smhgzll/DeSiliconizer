@@ -7,8 +7,8 @@ In such a photograph metal is bright, and p-type and n-type areas have different
 polysilicon or several metal layers need a new extractor, see [Architecture](ARCHITECTURE.md).
 
 Being supported does not mean that the result is good. Only the UM66T has been read completely so far. On an RCA CD4035A
-the program finds about 200 transistors and 38 gates, but the chip does not run in simulation yet. On six other chips of the
-same technology it finds no complete gate, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+the program finds about 200 transistors and 38 gates, but the chip does not run in simulation yet. On nine other chips of the
+same technology it finds five complete gates at most, and on five of them none, see [Benchmarks](BENCHMARKS.md#other-real-chips).
 
 ## 1. Prepare the photograph
 
@@ -40,7 +40,8 @@ Dark photographs are brightened automatically until their metal is white. The fi
 
 **You can try without them.** A project with no samples at all is read by how its surfaces lie to each other: which outlines
 are black steps in the oxide, and what lies on both sides of them. This needs a photograph in which the edges of gates and
-contacts show as black lines. It works on the CD4035A nearly as well as samples do, and badly on the other chips tried.
+contacts show as black lines. The types come out nearly as
+well as with samples on the CD4035A, CD4035BK and CD4046, and badly on most other chips tried.
 Which of the two types is p is then inferred: the largest area is taken for n, and the wider transistors for PMOS. If all
 transistors come out as the opposite type, or if the program warns that one type is nearly missing, give samples.
 

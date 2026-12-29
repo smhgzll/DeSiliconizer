@@ -77,13 +77,8 @@ def beside_darkness(light, metal, runs, at):
     return out
 
 
-def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=BLACK, largest=20, widest=16, least=8):
-    """(per sample, per region): -1 (thin oxide) to +1 (thick). ``which`` sample every pixel looks like, where that is ``known``.
-
-    Two regions with a black line in between have oxide of different thickness, with a faint one the same. The largest
-    regions of a die are open field. Colours that no line speaks about go with those that they look like. In the end every
-    region is read together with its neighbours, so that a scrap of no clear colour follows from the lines around it.
-    """
+def _colours_and_lines(tiles, stats, runs, which, known, samples, largest=20, widest=16, least=8):
+    """What ``thickness`` and ``learned_level`` start from: the colours of every region and the lines between regions of clear colour."""
     n, k = len(stats), len(samples)
     on = known & (tiles > 0)
     count = np.bincount(tiles[on].astype(np.int64) * k + which[on], minlength=n * k).reshape(n, k).astype(float)
@@ -91,13 +86,51 @@ def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=
     sure = count.sum(1) > 0.6 * np.maximum(stats[:, 4], 1)
     at = np.flatnonzero((runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= widest) & (runs.length >= least))
     a, b = runs.a[at], runs.b[at]
-    vote = np.clip((outline_darkness(light, runs, at) - black) / SOFT, -1, 0.35) * np.minimum(runs.length[at], 60)
-    both = sure[a] & sure[b]
-    w = of[a[both]].T @ (of[b[both]] * vote[both, None])
-    w, like = w + w.T, _alike(samples)
+    like = _alike(samples)
     like /= np.maximum(like.sum(1, keepdims=True), 0.3)
     big = 1 + np.argsort(-stats[1:, 4])[:largest]
-    field = _field_samples(of[big])
+    return n, count, of, at, a, b, sure[a] & sure[b], like, _field_samples(of[big])
+
+
+def learned_level(light, tiles, stats, runs, which, known, samples, usual, *, levels=np.arange(30, 91, 2.5), least=0.15, better=1.25, thin=0.05):
+    """The level that parts black lines from faint ones, learned from this photograph; ``usual`` if that is not clearly worse.
+
+    Every level sorts the colours into those of thin and those of thick oxide, as ``thickness`` does. If the level is right the
+    lines agree: black between a thin and a thick colour, faint between two of a kind. How far one tells the other (their mutual
+    information, in nats) is measured for every level and the most telling one is taken. A photograph where no level tells
+    much, or where next to nothing would be thin oxide, keeps ``usual``.
+    """
+    _, count, of, at, a, b, both, like, field = _colours_and_lines(tiles, stats, runs, which, known, samples)
+    if not both.any() or field.all():
+        return usual
+    dark, px, a, b = outline_darkness(light, runs, at[both]), np.minimum(runs.length[at[both]], 60).astype(float), a[both], b[both]
+    area = count.sum(0) / max(count.sum(), 1)
+
+    def told(level):
+        w = of[a].T @ (of[b] * (np.clip((dark - level) / SOFT, -1, 0.35) * px)[:, None])
+        w = w + w.T
+        x = _settle(np.where(field, 1.0, 0.0), lambda x: w @ x / 30 + like @ x, field)
+        side = (of @ x)[a] * (of @ x)[b]
+        clear = np.abs(side) > 0.1
+        t = np.histogram2d(side[clear] < 0, dark[clear] < level, bins=[[-0.5, 0.5, 1.5]] * 2, weights=px[clear])[0] + 1e-9
+        t /= t.sum()
+        return float((t * np.log(t / (t.sum(1, keepdims=True) * t.sum(0, keepdims=True)))).sum()), float(area[x < -0.2].sum())
+    found = [(*told(level), float(level)) for level in levels]
+    clear, share, level = max(found)
+    return level if clear >= least and share >= thin and clear > better * told(usual)[0] else usual
+
+
+def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=BLACK, largest=20, widest=16, least=8):
+    """(per sample, per region): -1 (thin oxide) to +1 (thick). ``which`` sample every pixel looks like, where that is ``known``.
+
+    Two regions with a black line in between have oxide of different thickness, with a faint one the same. The largest
+    regions of a die are open field. Colours that no line speaks about go with those that they look like. In the end every
+    region is read together with its neighbours, so that a scrap of no clear colour follows from the lines around it.
+    """
+    n, count, of, at, a, b, both, like, field = _colours_and_lines(tiles, stats, runs, which, known, samples, largest, widest, least)
+    vote = np.clip((outline_darkness(light, runs, at) - black) / SOFT, -1, 0.35) * np.minimum(runs.length[at], 60)
+    w = of[a[both]].T @ (of[b[both]] * vote[both, None])
+    w = w + w.T
     x = _settle(np.where(field, 1.0, 0.0), lambda x: w @ x / 30 + like @ x, field)
     # Beside metal as well: one black line on the way over it leads into an opening, two lead in and out again.
     over = np.flatnonzero((runs.a != runs.b) & (runs.metal > 0) & (runs.e - runs.s <= runs.metal + 2 * widest) & (runs.length >= least))

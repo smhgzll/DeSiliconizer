@@ -20,21 +20,23 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 ## Missing in general
 
 - **A second real chip.** In progress. The RCA CD4035A gives 212 transistors and 38 gates, but a clock driver and some gates
-  of the input circuits are missing, so it does not run in simulation. Six more photographs of the same technology give
-  one complete gate between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
-- **Missing connections on the CD4035BK.** Gates and contacts are told apart by the width of their metal now, and 92 of 106 gates marked
-  by eye become transistors. Ten of 21 NMOS gates are still missing, mostly because the regions beside them are in pieces, and 52 nets have no driver.
+  of the input circuits are missing, so it does not run in simulation. Nine more photographs of the same technology give
+  14 complete gates between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+- **Missing connections on the CD4035BK.** Gates and contacts are told apart by the width of their metal now, and 83 of 106 gates marked
+  by eye become transistors (92 in the version before). Twelve of 21 NMOS gates are missing, mostly because the regions beside them are in pieces, and 58 nets have no driver.
 - **A lone contact as wide as a gate** is taken for a transistor at a few places of the CD4035A.
-- **Finding the wells on other chips.** Works on both CD4035 photographs, not on the CD4000, MC14534 and CD4516.
+- **Finding the wells on other chips.** Works on both CD4035 and on the CD4046, not on the CD4000, CD4011 and HCF4056.
+- **Contacts wider than gates.** So it is on the CD4011. The program takes the wide ones for gates everywhere.
+- **Connections of the CD4046.** 144 of 159 gates are found and the types are right for 94 % of the area, but only 3 gates are complete: 47 nets have no driver.
 - **Photographs without black steps in the oxide** (K561IE11, MC14534). There is hardly any evidence for wells or gates yet.
 - **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
   dropped. This spoils four of seven test dies with a counter that has a reset.
 - **Speed with two photographs.** The analysis takes about eight minutes, most of it in repeated extraction of all places.
 - **Tests for single rules.** Many rules for two photographs are only covered by runs on whole dies.
 - **Polysilicon and several metal layers.** Each needs its own extractor.
-- **Machine learning.** Not used. In a [small trial](BENCHMARKS.md#other-real-chips) a learner needed about 20 examples of the chip itself;
-  what it had learned on other chips did not carry over. So the first use would be per chip: the places that the rules are sure of, or a few
-  that a person marks, teach it to judge the doubtful ones, and its answers are marked as inferred. A larger network needs more chips with known answers.
+- **Machine learning.** Used for one question so far: a small model that each photograph trains on itself tells p from n silicon. For gates and contacts a
+  learner was [no better than the rule](BENCHMARKS.md#other-real-chips). A larger network needs more chips with known answers. Photographs of the same die with and
+  without its metal give such answers; three such chips are known by now.
 - **Width and length of bent gates.** Sizes are right for straight gates only.
 - **SPICE simulation over time.** Done for short stretches of the circuit board only. Of the netlist of the chip nothing beyond the operating point has been run.
 - **Clock timing.** The own simulator treats clock nets as fast, so it cannot find a clock driver that is too weak.

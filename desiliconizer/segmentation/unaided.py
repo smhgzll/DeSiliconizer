@@ -15,15 +15,14 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from scipy import sparse
+
+from .line_model import GROUPINGS, LineModel, together
 
 FAR = 16                              # px from the metal; from here on it no longer matters
 SCALE = np.float32([1 / 8, 1 / 4, 1 / 4, 1 / 5])      # what counts as one step of lightness, a, b and distance
 GROUPS = 64                           # surfaces to tell apart before p and n are known
 SAMPLES = 120                         # and afterwards; with 64 the CD4035A lost a tenth of its regions
 LONGEST = 60.0                        # px; one long outline says no more than this
-PART = 40.0                           # px of outline that one unit of log-odds of ``three_parts`` is worth
-STARTS = (8, 32, 96), (16, 48, 96), (24, 64, 128)         # numbers of groups: on thin oxide, on thick oxide, of all colours
 NONE = np.zeros(0, int), np.zeros(0, int), np.zeros(0), np.zeros(0)
 
 
@@ -158,12 +157,33 @@ def _box(mask, x, y, most=20):
     return tuple(b)
 
 
-def outlines(runs, dark, colour, *, full=40, least=6, widest=12):
-    """(regions, regions, px, strength from 0 to 1) of every line between two regions."""
+def outlines(runs, dark, colour, lab, tiles, *, full=40, least=6, widest=12):
+    """(regions, regions, px, strength from 0 to 1, difference in colour) of every line between two regions."""
     at = np.flatnonzero((runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= widest) & (runs.length >= least))
     a, b = runs.a[at], runs.b[at]
     drop = np.minimum(colour[a, 0], colour[b, 0]) - dark(at)
-    return a, b, np.minimum(runs.length[at], LONGEST), np.clip(drop / full, 0, 1)
+    apart = np.linalg.norm((beside(runs, at, lab, tiles, colour, -1) - beside(runs, at, lab, tiles, colour, 1)) * SCALE[:3], axis=1)
+    return a, b, np.minimum(runs.length[at], LONGEST), np.clip(drop / full, 0, 1), apart
+
+
+def beside(runs, at, lab, tiles, colour, side, *, off=(2, 3, 4, 5), along=7):
+    """The colour next to lines, on the side of the regions ``runs.a`` (``side`` -1) or ``runs.b`` (1).
+
+    A large region has not one colour: the open field of the CD4035A is purple at the rim and blue inside, and its mean is
+    like neither. What lies right beside a line tells whether both sides look alike there.
+    """
+    own = (runs.a if side < 0 else runs.b)[at]
+    first = runs.s[at] - 1 if side < 0 else runs.e[at] + 1
+    where = runs.p0[at][:, None] + np.round(np.linspace(0.1, 0.9, along) * (runs.p1[at] - runs.p0[at])[:, None]).astype(int)
+    total, count = np.zeros((len(at), 3)), np.zeros(len(at))
+    for d in off:
+        across = np.broadcast_to((first + side * d)[:, None], where.shape)
+        y, x = np.where(runs.axis[at][:, None] == 0, across, where), np.where(runs.axis[at][:, None] == 0, where, across)
+        y, x = np.clip(y, 0, tiles.shape[0] - 1), np.clip(x, 0, tiles.shape[1] - 1)
+        ok = tiles[y, x] == own[:, None]
+        total += (lab[y, x] * ok[..., None]).sum(1)
+        count += ok.sum(1)
+    return np.where(count[:, None] >= 4, total / np.maximum(count, 1)[:, None], colour[own, :3])
 
 
 def in_three_parts(runs, colour, count, *, least=6, widest=12, like=0.5, few=8, even=0.6):
@@ -198,13 +218,15 @@ def three_parts(runs, colour, count, thick, stats):
     return q[:, [0, 2]].T.ravel(), np.tile(q[:, 1], 2), np.full(2 * len(q), -3.0), np.tile(long, 2)
 
 
-def wider_side(x, parts, *, least=6, ratio=1.3):
+def wider_side(x, parts, *, least=6, ratio=1.3, shortest=18):
     """Which side of ``x`` has the wider transistors: log of the ratio of their widths over that of ``ratio``, from -2 to 2; 0 if not known.
 
     The middle of a strip in three parts is as long as the channel beside it is wide. Holes move more slowly than electrons,
     so PMOS transistors are drawn wider: 88 px against 26 on the CD4035A; about equal on the UM66T, which then says nothing.
+    What is shorter than a wire is wide (``shortest`` px) is no transistor: contacts to the body and other scraps, all of
+    them on one side on the CD4046, where they turned every reading round.
     """
-    on = parts[3] > 0
+    on = parts[3] >= shortest
     side, long = x[parts[1][on]], parts[3][on]
     a, b = long[side > 0.2], long[side < -0.2]
     if min(len(a), len(b)) < 2 * least:                      # every strip is listed twice
@@ -212,81 +234,15 @@ def wider_side(x, parts, *, least=6, ratio=1.3):
     return float(np.clip(np.log(np.median(a) / np.median(b)) / np.log(ratio), -2, 2))
 
 
-def _groups_parted(use, colour, lines, strips, parts, groups, strip, n, seed):
-    """A first guess for the regions ``use`` of one oxide: +1 or -1 by groups of like colour, 0 for all others."""
-    out = np.zeros(n)
-    if len(use) < 2:
-        return out
-    at, mid = _kmeans(colour[use] * SCALE, groups, seed=seed)
-    group = np.full(n, -1)
-    group[use] = at
-    a, b, px, clear = lines
-    w = np.zeros((len(mid), len(mid)))
-    for p, q, v in ((a, b, px * clear), (*strips, np.full(len(strips[0]), -strip)), (parts[0], parts[1], PART * -parts[2])):
-        ok = (group[p] >= 0) & (group[q] >= 0)
-        np.add.at(w, (group[p[ok]], group[q[ok]]), v[ok])
-    w += w.T
-    np.fill_diagonal(w, 0)
-    out[use] = two_sides(w)[at]
-    return out
+def n_or_p_silicon(colour, area, thick, lines, strips, use, parts=NONE, *, groupings=GROUPINGS, seeds=(1, 2)):
+    """-1 (p) to +1 (n) for every region in ``use`` (flags), 0 for the others: see ``line_model``.
 
-
-def n_or_p_silicon(colour, area, thick, lines, strips, use, parts=NONE, *, starts=STARTS, tries=4):
-    """-1 (p) to +1 (n) for every region in ``use`` (flags), 0 for the others: the mean of several readings (``one_reading``).
-
-    Where a reading ends depends on the groups of colours that it starts from, and those on chance. On the pale photograph
-    of a CD4035BK about every second one goes astray, each in its own way; the mean of twelve was right each time.
+    ``thick``: -1 (thin oxide) to +1. ``parts``: see ``three_parts``. The mean over several ``groupings`` of the colours;
+    where these disagree little is known, and the mean says so.
     """
-    given = colour, area, thick, lines, strips, use, parts
-    todo = [(groups, seed) for groups in starts for seed in range(1, tries + 1)]
-    return np.mean([one_reading(*given, groups=g, seed=s) for g, s in todo], axis=0)
-
-
-def one_reading(colour, area, thick, lines, strips, use, parts=NONE, *, groups=STARTS[0], seed=1, known=0.3, rounds=30):
-    """-1 (p) to +1 (n) for every region in ``use`` (flags), 0 for the others.
-
-    ``thick``: -1 (thin oxide) to +1. ``parts``: see ``three_parts``. An outline on one oxide has opposite types on its sides, a step from thick to thin
-    has the same type more often than not. Therefore both oxides are read on their own first, and the steps between them
-    only tell how the two readings go together. Then every region is read again, by the regions of its colour and by its
-    neighbours in turn, so that a region that its group got wrong follows from what lies around it.
-    """
-    n = len(colour)
-    a, b, px, clear = lines
-    both = np.minimum(thick[a], thick[b]), np.maximum(thick[a], thick[b])
-    level = both[1] - both[0] < 2 * known
-    thin = _groups_parted(np.flatnonzero(use & (thick < -known)), colour, (a, b, px * (both[1] < -known), np.clip(2 * clear, 0, 1)), strips, parts, groups[0], 120.0, n, seed)
-    rest = _groups_parted(np.flatnonzero(use & (thick > known)), colour, (a, b, px * (both[0] > known), clear), strips, parts, groups[1], 40.0, n, seed)
-    field = np.argmax(np.where(use, area, 0))                # the largest region of a die is open field around the circuit: substrate
-    if rest[field] < 0:
-        rest = -rest
-    step = thin[a] * rest[b] + thin[b] * rest[a]
-    wide = wider_side(thin, parts)                           # the wider transistors are PMOS, and the middle is p
-    if (px * step).sum() / max((px * np.abs(step)).sum(), 1e-9) - 2 * wide < 0:
-        thin = -thin
-    x = thin + rest
-    # log-odds that two regions are of one type, by what lies between them (counted on the CD4035A: on thick oxide 85 % of
-    # the outlines part opposite types, on thin oxide just over half, 2 of 3 steps have one type, and 93 % of the strips)
-    size = np.minimum(px / 25, 1.5) * clear
-    say = np.where(level, -1.7 * np.clip((both[0] + both[1]) / 2, 0, 1) - 0.2 * np.clip(-(both[0] + both[1]) / 2, 0, 1),
-                   0.3 * np.clip((both[1] - both[0]) / 2, 0, 1)) * size
-    p, q, v = np.r_[a, strips[0], parts[0]], np.r_[b, strips[1], parts[1]], np.r_[say, np.full(len(strips[0]), 2.5), parts[2]]
-    pull = sparse.coo_matrix((np.r_[v, v] / 2, (np.r_[p, q], np.r_[q, p])), shape=(n, n)).tocsr()
-    at = np.flatnonzero(use)
-    look = np.c_[colour[at] * SCALE, 1.5 * thick[at]].astype(np.float32)
-    _, mid = _kmeans(look, groups[2], seed=seed)
-    far = ((look[:, None] - mid[None]) ** 2).sum(-1)
-    near = np.argsort(far, 1)[:, :4]
-    w = np.exp(-np.take_along_axis(far, near, 1) / 2) + 1e-9
-    w /= w.sum(1, keepdims=True)
-    belongs = sparse.csr_matrix((w.ravel(), (np.repeat(np.arange(len(at)), near.shape[1]), near.ravel())), shape=(len(at), len(mid)))
-    weight = np.minimum(area[at], 400.0)
-    m, h = 0.8 * x, np.zeros(n)
-    for _ in range(rounds):
-        mean = belongs.T @ (weight * m[at]) / (belongs.T @ weight + 50)
-        h[at] = 2 * np.arctanh(np.clip(belongs @ mean, -0.98, 0.98))
-        for _ in range(8):
-            m = 0.5 * m + 0.5 * np.where(use, np.tanh(h + pull @ m), 0)
-    return m if m[field] >= 0 or abs(wide) >= 1 else -m
+    look = colour * SCALE
+    models = [LineModel(colour, area, thick, lines, strips, use, parts, look, k, s, _kmeans, wider_side) for k, s in groupings]
+    return together([m.readings(two_sides, seeds) for m in models], np.where(use, np.minimum(area, 400.0), 0))
 
 
 class Surfaces:

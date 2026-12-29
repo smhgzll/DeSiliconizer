@@ -67,7 +67,8 @@ def patchwork(wrong=(), seed=0):
     a, b, px, clear = map(np.array, zip(*lines))
     area = np.full(n, 300.0)
     area[0] = 1e6
-    return kind, colour, area, thick, (a, b, px.astype(float), clear), strips, np.ones(n, bool)
+    apart = np.linalg.norm((colour[a] - colour[b])[:, :3] * unaided.SCALE[:3], axis=1)
+    return kind, colour, area, thick, (a, b, px.astype(float), clear, apart), strips, np.ones(n, bool)
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -79,19 +80,6 @@ def test_types_follow_from_how_the_surfaces_lie(seed):
 def test_neighbours_correct_a_region_of_misleading_colour():
     kind, *given = patchwork(wrong=(41,))
     assert np.sign(unaided.n_or_p_silicon(*given)[41]) == kind[41]
-
-
-def test_a_reading_that_went_astray_is_outvoted(monkeypatch):
-    kind, *given = patchwork()
-    one, calls = unaided.one_reading, []
-
-    def reading(*a, **w):
-        calls.append(w["seed"])
-        return one(*a, **w) * (-1 if w["seed"] == 2 else 1)
-
-    monkeypatch.setattr(unaided, "one_reading", reading)
-    assert (np.sign(unaided.n_or_p_silicon(*given)) == kind).all()
-    assert len(calls) == 4 * len(unaided.STARTS)
 
 
 def test_samples_lie_in_one_region_and_are_labelled():
