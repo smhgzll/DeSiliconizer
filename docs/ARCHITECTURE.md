@@ -129,7 +129,8 @@ undamaged metal. Their switches are in `[second_photo.*]` of the technology file
 On the UM66T the four classes have four colours. On most other chips p and n differ, but field and diffusion do not. Then the
 oxide decides (`segmentation/oxide.py`): it is thin only where a gate or a contact was opened, and the edges of these openings
 show as black lines, while other outlines are faint. Metal as wide as a gate over thin oxide is a gate, other metal over thin oxide
-is a contact, and metal over thick oxide only crosses. Field or diffusion follows from the wells (`segmentation/wells.py`), a
+is a contact, and metal over thick oxide only crosses. How wide a gate is follows from the metal over thin oxide alone
+(`channels.widths_over_thin_oxide`): there are two widths, and the plainest gap between them is the limit. The oxide of a gate is judged along its whole length. Field or diffusion follows from the wells (`segmentation/wells.py`), a
 minimum cut over what speaks for a well: the ends of gates show the type of the body, wide areas of one type are well or field
 (`wide_areas`), narrow strips are diffusion.
 
@@ -153,6 +154,11 @@ one lies in a well and the wider one does not. Rows of about equal width, as on 
 left out: the colours are the better evidence there.
 
 The odds in these steps were counted on one chip, the CD4035A.
+
+With or without samples, the gates then tell what lies beside them (`channels.beside_gates`). The edges of source and drain cross a gate, so the
+regions change at the same places on both sides of it, and what lies between these places is source or drain. On the CD4035A with samples 95 % of the regions
+found that way had been read as diffusion already. Such a region becomes diffusion of the type that its well asks for, whatever its colour says.
+The reverse, using these regions to search for wells, made the pale photograph worse and is not done.
 
 A result that cannot be right is marked as such (`pipeline.signs_of_misreading`): one type of transistor nearly missing, or
 hardly any metal over an opening of the oxide.

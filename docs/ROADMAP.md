@@ -19,12 +19,12 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 
 ## Missing in general
 
-- **A second real chip.** In progress. The RCA CD4035A gives 207 transistors and 38 gates, but a clock driver and some gates
+- **A second real chip.** In progress. The RCA CD4035A gives 212 transistors and 38 gates, but a clock driver and some gates
   of the input circuits are missing, so it does not run in simulation. Six more photographs of the same technology give
-  no complete gate, see [Benchmarks](BENCHMARKS.md#other-real-chips).
-- **Gate or contact on other chips.** On the CD4035BK the wells are found, but gates are read as contacts and contacts as gates, so
-  that no gate is complete. A gate has a faint line at both ends, where source and drain stop, and a contact has not: 112 of 132
-  channels found that way on the CD4035A are transistors. So far this is only used for the wells (`segmentation/channels.py`).
+  one complete gate between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+- **Missing connections on the CD4035BK.** Gates and contacts are told apart by the width of their metal now, and 92 of 106 gates marked
+  by eye become transistors. Ten of 21 NMOS gates are still missing, mostly because the regions beside them are in pieces, and 52 nets have no driver.
+- **A lone contact as wide as a gate** is taken for a transistor at a few places of the CD4035A.
 - **Finding the wells on other chips.** Works on both CD4035 photographs, not on the CD4000, MC14534 and CD4516.
 - **Photographs without black steps in the oxide** (K561IE11, MC14534). There is hardly any evidence for wells or gates yet.
 - **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
@@ -32,8 +32,9 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 - **Speed with two photographs.** The analysis takes about eight minutes, most of it in repeated extraction of all places.
 - **Tests for single rules.** Many rules for two photographs are only covered by runs on whole dies.
 - **Polysilicon and several metal layers.** Each needs its own extractor.
-- **Machine learning.** Not used. Public models and data sets are for electron-microscope images of other
-  processes. The synthetic dies could serve as training data.
+- **Machine learning.** Not used. In a [small trial](BENCHMARKS.md#other-real-chips) a learner needed about 20 examples of the chip itself;
+  what it had learned on other chips did not carry over. So the first use would be per chip: the places that the rules are sure of, or a few
+  that a person marks, teach it to judge the doubtful ones, and its answers are marked as inferred. A larger network needs more chips with known answers.
 - **Width and length of bent gates.** Sizes are right for straight gates only.
 - **SPICE simulation over time.** Done for short stretches of the circuit board only. Of the netlist of the chip nothing beyond the operating point has been run.
 - **Clock timing.** The own simulator treats clock nets as fast, so it cannot find a clock driver that is too weak.

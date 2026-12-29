@@ -5,8 +5,10 @@ import cv2
 import numpy as np
 import pytest
 
+from desiliconizer.extract.metalgate import _part_of
 from desiliconizer.pipeline import signs_of_misreading
 from desiliconizer.segmentation import channels, unaided, wells
+from desiliconizer.segmentation.metalgate import ND, NF, PD, PF, _as_diffusion
 from desiliconizer.segmentation.tiles import find_runs
 
 BLACK = 40.0
@@ -168,3 +170,90 @@ def test_a_result_that_cannot_be_right_is_marked():
     assert kinds(2, 200) == kinds(187, 21) == ["uneven_types"]
     assert kinds(0, 0, 0) == ["oxide_not_seen"]
     assert signs_of_misreading([], None, np.ones((4, 4), np.uint8)) == []
+
+
+# gate or contact: the width of the metal over thin oxide, and what lies beside a gate
+
+def bars_on_oxide(widths, *, long=120, gap=30):
+    """(oxide below the metal, metal): bars along y over thin oxide, and a wire of 17 px over thick oxide on the right."""
+    wide = sum(widths) + gap * (len(widths) + 3)
+    metal, opened = np.zeros((long + 60, wide), np.uint8), np.ones((long + 60, wide), np.float32)
+    x = gap
+    for w in widths:
+        metal[10:long + 50, x:x + w] = 1
+        opened[30:30 + long, x:x + w] = -1
+        x += w + gap
+    metal[10:long + 50, x:x + 17] = 1
+    return opened, metal
+
+
+def test_only_metal_over_thin_oxide_tells_the_width_of_gates():
+    opened, metal = bars_on_oxide([13, 20] * 10)
+    pieces = channels.open_stretches(opened, metal)
+    assert len(pieces) == 20 and {channels.width_and_length(*q)[0] for q in pieces} == {13, 20}
+    widths = channels.widths_over_thin_oxide(opened, metal)
+    assert 17 not in widths                                  # the wire over thick oxide
+    low, high = wells.gate_widths(widths)
+    assert 13 < low <= 20 <= high
+
+
+def test_a_piece_goes_on_where_the_oxide_is_unclear_but_not_where_it_is_thick():
+    opened, metal = bars_on_oxide([20])
+    at = slice(30, 50)
+    opened[80:90, at] = 0.3
+    assert [channels.width_and_length(*q)[1] for q in channels.open_stretches(opened, metal)] == [120]
+    opened[80:90, at] = 1
+    assert sorted(channels.width_and_length(*q)[1] for q in channels.open_stretches(opened, metal)) == [50, 60]
+
+
+def test_the_plainest_gap_between_two_peaks_parts_the_widths():
+    """Between gates of two widths there is a gap as well; compared with the peaks beside it, it is less plain (CD4035BK)."""
+    widths = [13] * 900 + [16] * 60 + [19] * 900 + [21] * 1 + [23] * 200
+    low, _ = wells.gate_widths(widths)
+    assert 14 < low < 19
+
+
+def test_edges_that_both_sides_of_a_gate_share_bound_its_channel():
+    one = [[1, 0, 30], [2, 32, 200], [3, 204, 240]]
+    two = [[4, 0, 28], [5, 34, 100], [6, 104, 198], [7, 206, 240]]     # source or drain in two pieces
+    a, b = channels.channel_between(one, two, 240)
+    assert abs(a - 31) < 3 and abs(b - 202) < 3
+    assert channels.channel_between([[1, 0, 90]], [[2, 0, 88]], 90) == (0, 90)
+    a, b = channels.channel_between(one, [[4, 0, 240]], 240)          # one side does not show the edges
+    assert abs(a - 31) < 3 and abs(b - 202) < 3
+    assert channels.channel_between(one[:2], [[4, 0, 100], [5, 102, 240]], 240) is None
+
+
+def gate_with_regions():
+    """A gate of 20 px along y from 20 to 220; body, source or drain, body on both of its sides."""
+    tiles = np.zeros((240, 80), int)
+    for first, x in ((1, slice(10, 24)), (4, slice(56, 70))):
+        tiles[20:50, x], tiles[53:180, x], tiles[183:220, x] = first, first + 1, first + 2
+    return tiles, [((30, 20, 50, 220), 1)]
+
+
+def test_source_and_drain_lie_beside_the_channel_and_the_body_beside_the_ends():
+    tiles, gate = gate_with_regions()
+    assert channels.beside_gates(gate, (18, 30), tiles) == {2, 5}
+    assert channels.beside_gates([((20, 30, 220, 50), 0)], (18, 30), tiles.T) == {2, 5}
+    assert channels.beside_gates(gate, (24, 30), tiles) == set()      # metal narrower than a gate
+
+
+def test_one_region_around_the_end_of_the_metal_is_no_source_and_drain():
+    tiles, gate = gate_with_regions()
+    tiles[tiles > 0] = 1
+    assert channels.beside_gates(gate, (18, 30), tiles) == set()
+
+
+def test_a_region_beside_a_gate_becomes_diffusion_of_the_type_its_well_asks_for():
+    cls, trust = np.array([NF, PF, PD, ND, NF]), np.array([0.9, 0.9, 0.9, 0.9, 0.9])
+    out, sure = _as_diffusion(cls, trust, {0, 1, 2, 3})
+    assert out.tolist() == [PD, ND, PD, ND, NF]
+    assert sure[2] == sure[3] == sure[4] == 0.9 and max(sure[0], sure[1]) < 0.9       # the colour spoke against it
+
+
+def test_the_oxide_of_a_gate_is_judged_along_its_whole_length():
+    gate = [((30, 20, 50, 220), 1)]
+    assert _part_of((30, 60, 50, 90), 1, gate)
+    assert not _part_of((30, 200, 50, 290), 1, gate)         # most of it lies past the end
+    assert not _part_of((60, 60, 80, 90), 1, gate) and not _part_of((30, 60, 50, 90), 0, gate)

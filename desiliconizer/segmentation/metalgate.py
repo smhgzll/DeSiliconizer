@@ -993,6 +993,25 @@ def _facing_rows(f: Features, thick, tiles, black):
     return [(*box, wells.PAIR * sure) for *box, sure in channels.well_votes(rows)]
 
 
+KNOWN_PART = 0.5                                             # trust in the class of a region beside a gate when its colour says otherwise
+
+
+def _sources_and_drains(f: Features, tiles, opened):
+    """The regions that are source or drain because of how they lie beside the gates, which are told by their width: ``channels.beside_gates``."""
+    drawn = wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal))
+    return channels.beside_gates(channels.open_stretches(opened, f.metal), drawn, tiles) if drawn else set()
+
+
+def _as_diffusion(cls, trust, regions):
+    """``cls`` and ``trust`` with these regions as diffusion. Its type is left to the well: a pale photograph shows that better than p and n."""
+    at = np.array(sorted(regions), int)
+    at = at[~DIFF[cls[at]].astype(bool)]
+    cls, trust = cls.copy(), trust.copy()
+    cls[at] = np.where(WELL[cls[at]], ND, PD)
+    trust[at] = KNOWN_PART
+    return cls, trust
+
+
 CLEARLY_LESS = 0.9                                           # share of the contradictions that may remain when p and n are exchanged
 
 
@@ -1099,6 +1118,8 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
                                  votes=oxide.gate_votes(f.metal, opened, q, free) if opened is not None else wells.end_votes(f.metal, q, free), known=known, wide=wide, pairs=rows,
                                  alone=1.0 if opened is not None else wells.ALONE)
     cls, trust = wells.classes_of(tiles, n, q, inside)
+    if opened is not None:
+        cls, trust = _as_diffusion(cls, trust, _sources_and_drains(f, tiles, opened))
     # A large region has hundreds of neighbours, and the few that are read wrong must not outvote its own colour.
     U = TWO_SURE * (trust * np.sqrt(np.maximum(st[:, 4] / LARGE_PX, 1)))[:, None] * (1 - np.eye(4)[cls])
     for t, c in fixed.items():

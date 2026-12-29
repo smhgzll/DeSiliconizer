@@ -47,8 +47,8 @@ Our own image-to-transistor code is therefore necessary. Reuse starts after that
    "pull-down network gives the function" rule gets them wrong. Match them before the generic rule runs.
 4. **Repeated cells can repair damage.** The die is scratched, but it has nine divider stages, seven tone
    shift-register stages and two large ROMs. Comparing copies is stronger evidence than guessing at one spot.
-5. **Neural networks are not the next step.** The published models and datasets are for electron-microscope
-   images of delayered silicon-gate chips.
+5. **Published neural networks do not fit.** The models and datasets are for electron-microscope
+   images of delayered silicon-gate chips. An own [trial](BENCHMARKS.md#other-real-chips) speaks for a small learner that is taught on each chip anew.
 
 ## Comparison table
 

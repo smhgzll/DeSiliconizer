@@ -262,8 +262,8 @@ def gate_widths(widths, *, lo=8, hi=60, most=0.35, few=100, share=0.12):
     """(least, most) width of the metal above a channel, if the chip was drawn with two clearly different widths; else None.
 
     ``widths`` are those of the metal between two diffusions of one type: wires over one strip, and gates. A process has
-    a least width for either, and both are used nearly everywhere. The rarest width between both peaks parts them; it has
-    to be rare indeed, ``most`` of the lower peak. Metal much wider than a gate, such as a supply line, is left undecided.
+    a least width for either, and both are used nearly everywhere. The width between two peaks that is the rarest, compared
+    with the lower of the two, parts them; it has to be rare indeed, ``most`` of that peak. Metal much wider than a gate, such as a supply line, is left undecided.
     """
     v = np.asarray([q for q in widths if lo <= q < hi])
     if len(v) < few:
@@ -272,8 +272,9 @@ def gate_widths(widths, *, lo=8, hi=60, most=0.35, few=100, share=0.12):
     best = None
     for k in range(lo + 2, hi - 4):
         a, b = n[lo:k].max(), n[k + 1:].max()
-        if n[k] <= most * min(a, b) and (v > k).mean() >= share and (v < k).mean() >= share and (best is None or n[k] < best[0]):
-            best = (n[k], k)
+        rare = n[k] / max(min(a, b), 1e-9)
+        if rare <= most and (v > k).mean() >= share and (v < k).mean() >= share and (best is None or rare < best[0]):
+            best = (rare, k)
     if best is None:
         return None
     k = best[1]

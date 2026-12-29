@@ -174,6 +174,105 @@ def find_channels(light, metal, thick, black, *, least=16):
     return out
 
 
+def open_stretches(opened, metal, *, limit=-0.25, may=0.6, least=16, middle=(-3, 0, 3)):
+    """[(box, axis)] of the straight pieces of metal that lie over thin oxide: what has a purpose there, a gate or a contact.
+
+    ``opened`` as in ``Segmentation``; ``axis`` is the one across the metal, as at a ``Site`` of the extraction. A piece
+    goes on where the oxide is unclear for a while, below ``may``, as where the edge of the diffusion crosses the metal."""
+    out = []
+    for bar in straight_bars(metal, width=(8, 60)):
+        v = _turned(opened, bar.along)
+        at, mid = np.arange(bar.start, bar.start + len(bar.low)), (bar.low + bar.high) // 2
+        v = np.mean([v[at, np.clip(mid + j, 0, v.shape[1] - 1)] for j in middle], 0)
+        cut = np.flatnonzero(np.diff(np.r_[False, v < may, False].astype(int)))
+        for a, b in zip(cut[::2], cut[1::2]):
+            thin = a + np.flatnonzero(v[a:b] < limit)
+            if len(thin) >= least:
+                a, b = thin[0], thin[-1] + 1
+                q = int(np.median(bar.low[a:b])), int(bar.start + a), int(np.median(bar.high[a:b])) + 1, int(bar.start + b)
+                out.append((q if bar.along == 1 else (q[1], q[0], q[3], q[2]), bar.along))
+    return out
+
+
+def width_and_length(box, axis):
+    return (box[2] - box[0], box[3] - box[1]) if axis == 1 else (box[3] - box[1], box[2] - box[0])
+
+
+def widths_over_thin_oxide(opened, metal, measure=None, *, piece=16):
+    """How wide the metal is where the oxide below it is thin for sure, once for every ``piece`` px of its length: see ``wells.gate_widths``.
+
+    There is no other metal there than gates and contacts, and a gate has to reach over source and drain where a contact
+    has to stay inside of one. Wires over thick oxide are as wide as either and fill the gap between both. ``measure``
+    tells the width of a (box, axis) better than the mask does."""
+    out = []
+    for q in open_stretches(opened, metal, may=-0.25):
+        wide, long = width_and_length(*q)
+        out += [measure(*q) if measure else wide] * max(long // piece, 1)
+    return out
+
+
+def _first_beside(tiles, box, side, *, reach=16):
+    """The first region beside the metal in ``box``, which runs along y, for every row; 0 where none lies within ``reach``.
+
+    The outline of an opening may lie between the metal and the region, so how far away it starts differs."""
+    x0, y0, x1, y1 = box
+    v = tiles[y0:y1, max(x0 - reach, 0):x0][:, ::-1] if side < 0 else tiles[y0:y1, x1:x1 + reach]
+    return v[np.arange(len(v)), (v > 0).argmax(1)] if v.size else np.zeros(y1 - y0, int)
+
+
+def _pieces_of(row, *, least=6):
+    """[(region, first, last)] along a side, without what is shorter than ``least``."""
+    cut = np.r_[0, np.flatnonzero(np.diff(row)) + 1, len(row)]
+    out = []
+    for a, b in zip(cut, cut[1:]):
+        if row[a] and out and out[-1][0] == row[a] and a - out[-1][2] <= least:
+            out[-1][2] = int(b)
+        elif row[a] and b - a >= least:
+            out.append([int(row[a]), int(a), int(b)])
+    return out
+
+
+def channel_between(one, two, long, *, tol=9, least=12):
+    """(start, end) of the channel of a gate from the pieces along its sides, or None.
+
+    The edges of source and drain cross the gate, so the regions change at the same places on both sides of it. Where
+    neither side changes at all, the channel is as long as what is seen of the gate. If one side does not show an edge
+    that the other one shows, a side in three pieces tells: body, source or drain, body."""
+    if len(one) == len(two) == 1:
+        return 0, long
+    cuts = [[(a[2] + b[1]) / 2 for a, b in zip(q, q[1:])] for q in (one, two)]
+    both = [(u + v) / 2 for u in cuts[0] for v in cuts[1] if abs(u - v) <= tol]
+    if len(both) < 2:
+        three = [q for q in cuts if len(q) == 2]
+        both = three[0] if len(three) == 1 and min(map(len, cuts)) < 2 else both
+    if len(both) < 2 or max(both) - min(both) < least:
+        return None
+    return min(both), max(both)
+
+
+def beside_gates(stretches, drawn, tiles, *, least=24, slack=8, share=0.6):
+    """The regions that are source or drain, as a set, by how a gate has to be drawn: ``channel_between``.
+
+    One lies on each side of a gate, and the two are not one region: that is seen around the end of a contact as wide as a
+    gate. A region that several gates speak about is what most of its length beside them says.
+    """
+    says = {}
+    for box, axis in stretches:
+        wide, long = width_and_length(box, axis)
+        if not drawn[0] <= wide <= drawn[1] or long < least:
+            continue
+        v, q = (tiles, box) if axis == 1 else (tiles.T, (box[1], box[0], box[3], box[2]))
+        sides = [_pieces_of(_first_beside(v, q, side)) for side in (-1, 1)]
+        if not all(sides) or {t for t, *_ in sides[0]} & {t for t, *_ in sides[1]}:
+            continue
+        k = channel_between(*sides, long)
+        if k is None or any(sum(max(min(b, k[1]) - max(a, k[0]), 0) for _, a, b in q) < share * (k[1] - k[0]) for q in sides):
+            continue
+        for t, a, b in sides[0] + sides[1]:
+            says[t] = says.get(t, 0) + (b - a if a >= k[0] - slack and b <= k[1] + slack else a - b)
+    return {t for t, px in says.items() if px > 0}
+
+
 def rows_of(channels, *, tol=10, part=0.12, near=64):
     """All ``Row``: neighbours at most ``near`` px apart whose ends lie in line."""
     out = []

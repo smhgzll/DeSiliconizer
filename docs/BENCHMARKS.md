@@ -297,10 +297,10 @@ numbers show what the method can do, not how it does on an unknown chip.
 
 | | 103 colour samples by hand | No samples |
 |---|---|---|
-| Transistors (NMOS / PMOS) | 97 / 110 | 89 / 119 |
-| Transistors of the run with samples that are found | | 184 of 207 (174 in the version before) |
-| Complete gates | 38 | 31 (29 before) |
-| Nets without a driver | 26 | 25 |
+| Transistors (NMOS / PMOS) | 99 / 113 (97 / 110 in the version before) | 91 / 121 (89 / 119) |
+| Transistors of the earlier run with samples that are found | | 183 of 207 (184) |
+| Complete gates | 38 (38) | 30 (31) |
+| Nets without a driver | 27 (26) | 29 (25) |
 | Area with the same type, p or n, as with samples | | 98 % |
 | Area on the same side of the wells as with samples | | 96 % |
 
@@ -311,21 +311,48 @@ does not run in simulation**: the driver of its clock line, among others, is not
 
 | Chip | Transistors (NMOS / PMOS) | The version before | Complete gates |
 |---|---|---|---|
-| CD4035BK, pale photograph | 54 / 242 | 58 / 219 | 0 |
-| CD4000 | 2 / 200 | 7 / 109 | 0 |
-| K561IE11 | 0 / 127 | 187 / 21 | 0 |
-| MC14534 | 387 / 157 | 292 / 168 | 0 |
-| V4001, 1 megapixel | none | 3 / 28 | 0 |
-| **CD4516, blind test** | **88 / 2** | **234 / 8** | **0** |
+| CD4035BK, pale photograph | 79 / 145 | 54 / 242 | 1 (0 before) |
+| CD4000 | 0 / 54 | 2 / 200 | 0 |
+| K561IE11 | 0 / 127 | 0 / 127 | 0 |
+| MC14534 | 387 / 157 | 387 / 157 | 0 |
+| V4001, 1 megapixel | none | none | 0 |
+| **CD4516, blind test** | **103 / 8** | **88 / 2** | **0** |
 
 No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": not yet.
-None of these results is usable, and the changes between the two versions are no progress. A CMOS chip has about as many NMOS as PMOS
+None of these results is usable yet. The CD4035BK got much better, as shown below; the fewer transistors of the CD4000 are fewer false
+ones, and its NMOS are missing because its wells are. A CMOS chip has about as many NMOS as PMOS
 transistors; the program now says so itself where one type is nearly missing (`uneven_types`).
 
-**What fails differs from chip to chip.** On the CD4035BK it is not the wells. Compared with 66 rows of transistors marked by eye, all 34
-PMOS rows lie outside a well and 27 of the 32 NMOS rows inside (32 and 26 in the version before), and the type is right at 57 of 67 places
-(53 before). There gates are taken for contacts and the other way round, which ties signals and supply lines together. On the K561IE11 the
+**Gate or contact on the CD4035BK.** Over thin oxide the metal of a gate is wide and that of a contact narrow, 18 to 20 px against 12 to 15
+on this photograph, with hardly anything in between. The program knew this rule, but it failed to find the limit here, because it also
+measured wires over thick oxide. In the 66 rows of transistors marked by eye there are 106 bars as wide as a gate:
+
+| | The version before | Now |
+|---|---|---|
+| PMOS gates found, of 85 | 75 | 81 |
+| NMOS gates found, of 21 | 0 | 11 |
+| Transistors with source and drain on one net | 81 | 17 |
+| Nets without a driver | 88 | 52 |
+
+The width decides here what counts as a gate, so the table shows how many of them become transistors of the right type, not whether the width
+is right. That was checked by eye on two dozen places. Only one gate is complete, since nearly every net still has a gap somewhere.
+The wells are as good as before: all 34 PMOS rows lie outside and 27 of the 32 NMOS rows inside, and the type is right at 56 of 67 places (57 before).
+
+**What fails differs from chip to chip.** On the CD4000 and CD4516 the wells are not found. On the K561IE11 the
 colours show the glass on top of the chip more than the silicon: one surface is pink beside a wire and green further away.
+
+**Would machine learning do better?** A small trial, on 2026-12-29: is a known place on metal a gate or a contact, judged by a picture of 32 x 32
+pixels in grey? Balanced accuracy, so 0.50 is guessing:
+
+| Asked about | Learned on the two other chips | The same, with the picture scaled per chip | Shown 20 examples of the chip itself |
+|---|---|---|---|
+| UM66T | 0.50 | 0.80 | 0.97 |
+| CD4035A | 0.50 | 0.78 | 0.86 |
+| CD4035BK | 0.50 | 0.58 | 0.95 |
+
+What is learned on one chip does not carry over to the next with only three chips to learn from, but a few examples of the chip itself go far.
+The labels come from the rules of this program (from the width of the bars on the CD4035BK), so the trial says how well a learner copies the rules,
+not how well it reads a chip. It used a linear model of scikit-learn; neither it nor any trained weights are part of the program.
 
 ## What the built-in checks prove
 

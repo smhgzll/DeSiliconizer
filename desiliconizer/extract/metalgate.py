@@ -31,6 +31,7 @@ from .underpass import lines_up, narrows
 from ..segmentation.metalgate import DIFF, ND, NF, PD, PF, Segmentation, bare_between
 from ..segmentation.contacts import edge_lines
 from ..segmentation.repair import _tips
+from ..segmentation.channels import open_stretches, widths_over_thin_oxide
 from ..segmentation.wells import gate_widths
 from ..segmentation.supply import find_supplies, given_supplies, strip_edges
 
@@ -641,12 +642,14 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
     faint_marks = None if f.marks is None else cv2.GaussianBlur(f.marks.astype(np.float32), (0, 0), 1)
     group, inner = _pieces(places, f.metal, f.dist, seg.tiles, seg.stats, lab, f.ridge, f.marks)
     judged = defaultdict(list)
-    drawn = None                                             # widths of the gates of this chip
+    drawn, open_gates = None, {}                             # widths of the gates of this chip, and where it shows metal that wide over thin oxide
     if by_width is True or by_width == "auto" and seg.two_colours:
         soft = cv2.GaussianBlur(f.lab[..., 0], (3, 3), 0)
         level = edge_level(soft, f.metal)
         across = lambda site: edge_width(soft, ml, site, level)   # noqa: E731
-        drawn = gate_widths([across(Site("", c, a, b, (p0, s, p1 + 1, e + 1) if ax == 0 else (s, p0, e + 1, p1 + 1), ax, (0, 0), (False, False), 0))
+        if seg.opened is not None:
+            drawn, open_gates = _drawn_gates(seg.opened, f.metal, ml, across)
+        drawn = drawn or gate_widths([across(Site("", c, a, b, (p0, s, p1 + 1, e + 1) if ax == 0 else (s, p0, e + 1, p1 + 1), ax, (0, 0), (False, False), 0))
                              for c, a, b, ax, s, e, p0, p1, *_ in places])
     for (c, a, b, ax, s, e, p0, p1, w, l, lo, h, ho), g, (il, ih) in zip(places, group, inner):
         box = (p0, s, p1 + 1, e + 1) if ax == 0 else (s, p0, e + 1, p1 + 1)
@@ -717,7 +720,7 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
                 z, sure, site.why = 0.9, True, f"{wide:.0f} px of metal: a wire, the gates of this chip are {drawn[0]} px and more"
             elif wide <= drawn[1]:
                 z, sure, site.why = -0.9, True, f"{wide:.0f} px of metal, as wide as the gates of this chip are drawn"
-            if z < 0 and seg.opened is not None and (o := opening(seg.opened, ml, c, box)) > 0:
+            if z < 0 and seg.opened is not None and (o := opening(seg.opened, ml, c, box)) > 0 and not _part_of(box, ax, open_gates.get(c, ())):
                 z, sure, site.why = max(o, 0.5), True, "over thick oxide, which no gate works through: the metal only crosses"
         judged[g].append((site, z, 2 if sure else 1 if votes else 0, p1 - p0 + 1))
     sites, same, slivers = [], [], []
@@ -1256,6 +1259,24 @@ def edges_in_line(tiles, s, thick=None, *, deep=5, gap=6, slack=6):
         if thick[p] > 0 > thick[q] and u0 >= v0 - slack and u1 <= v1 + slack:
             return 2
     return n
+
+
+def _drawn_gates(opened, metal, ml, across):
+    """(``gate_widths`` from the metal over thin oxide alone, {metal: [(box, axis)] of the pieces as wide as that})."""
+    at = lambda box: int(ml[(box[1] + box[3]) // 2, (box[0] + box[2]) // 2])             # noqa: E731
+    wide = lambda box, axis: across(Site("", at(box), 0, 0, box, axis, (0, 0), (False, False), 0)) if at(box) else 0.0     # noqa: E731
+    drawn, gates = gate_widths(widths_over_thin_oxide(opened, metal, wide)), defaultdict(list)
+    for box, axis in open_stretches(opened, metal) if drawn else ():
+        if drawn[0] <= wide(box, axis) <= drawn[1]:
+            gates[at(box)].append((box, axis))
+    return drawn, gates
+
+
+def _part_of(box, axis, pieces, *, share=0.6):
+    """Does ``box`` lie along one of the ``pieces`` for ``share`` of its length? The oxide of a gate is the same all along."""
+    k = 1 if axis == 1 else 0                                # the metal runs along this side of the box
+    return any(axis == other and min(q[3 - k], box[3 - k]) > max(q[1 - k], box[1 - k])
+               and min(q[k + 2], box[k + 2]) - max(q[k], box[k]) >= share * (box[k + 2] - box[k]) for q, other in pieces)
 
 
 def edge_level(light, metal, *, share=0.25):
