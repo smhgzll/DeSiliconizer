@@ -11,6 +11,7 @@ um66t/*.jpeg
 projects/*/output/
 um66t/*.png
 projects/*/*.png
+chips/
 
 # notes, scripts and pictures of unfinished work; the pictures show the photographs
 wip/

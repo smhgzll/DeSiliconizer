@@ -132,7 +132,7 @@ For the UM66T:
 
 For a general tool:
 
-- **A second real chip.** Many rules were developed on this one chip, so expect worse results on others. This is the most important open point.
+- **A second real chip.** In progress, and the most important open point. An RCA CD4035A gives 207 transistors and 38 gates, but does not run in simulation yet. Six more chips of the same technology give transistors and no complete gates, see [the figures](docs/BENCHMARKS.md#other-real-chips).
 - **Other processes.** Chips with polysilicon gates or several metal layers, which means nearly all modern ones, cannot be read yet.
 - **Better results from one photograph.**
 - **A test on a real FPGA board**, the Sipeed Tang Primer 20K.

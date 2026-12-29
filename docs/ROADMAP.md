@@ -19,8 +19,13 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 
 ## Missing in general
 
-- **A second real chip.** All thresholds come from one die. The K561IE11 is a candidate: metal-gate CMOS with a
-  documented function. Its photograph needs permission.
+- **A second real chip.** In progress. The RCA CD4035A gives 207 transistors and 38 gates, but a clock driver and some gates
+  of the input circuits are missing, so it does not run in simulation. Six more photographs of the same technology give
+  transistors but no complete gates, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+- **Finding the wells on other chips.** This is what fails there: one of the two types is nearly missing in every bad result.
+  Where the photograph shows no black steps in the oxide (K561IE11, MC14534), there is hardly any evidence for wells yet.
+- **Which type is p, without samples.** The program takes the largest area for n. On the K561IE11 that is wrong. PMOS
+  transistors are drawn wider, about twice on the CD4035A, which could decide it.
 - **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
   dropped. This spoils four of seven test dies with a counter that has a reset.
 - **Speed with two photographs.** The analysis takes about eight minutes, most of it in repeated extraction of all places.

@@ -287,6 +287,38 @@ Each was tested on places where the answer is certain anyway. These places come 
   measured with it settled 4 of 6 doubtful blocks; one of them, with two folded gates, had been read the wrong way.
 - All results of these rules are marked `rule` or `inferred` in the outputs.
 
+## Other real chips
+
+Measured on 2026-12-29. All are metal-gate CMOS with one metal layer. The photographs are not part of this repository, because
+their terms do not allow it or are not known. A gate counts as complete if it has both its pull-up and its pull-down.
+
+**RCA CD4035A, a 4-stage shift register.** The rules for chips with few colours were developed on this photograph, so these
+numbers show what the method can do, not how it does on an unknown chip.
+
+| | 103 colour samples by hand | No samples |
+|---|---|---|
+| Transistors (NMOS / PMOS) | 97 / 110 | 81 / 123 |
+| Complete gates | 38 | 29 |
+| Nets without a driver | 26 | 27 |
+| Regions with the same type, p or n, as with samples | | 92 % |
+
+In an earlier version of the run with samples, 179 of 184 transistors counted by eye in the four stages were found, and 7 were false. **The chip
+does not run in simulation**: the driver of its clock line, among others, is not found.
+
+**The same program on further photographs, without samples:**
+
+| Chip | Transistors (NMOS / PMOS) | Complete gates |
+|---|---|---|
+| CD4035BK, pale photograph | 58 / 219 | 0 |
+| CD4000 | 7 / 109 | 0 |
+| K561IE11 | 187 / 21, types swapped | 0 |
+| MC14534 | 292 / 168 | 0 |
+| V4001, 1 megapixel | 3 / 28 | 0 |
+| **CD4516, blind test** | **234 / 8** | **0** |
+
+No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": not yet. A CMOS chip has about as many NMOS as PMOS transistors. Where
+one type is nearly missing, the wells were not found, and transistors in them were read as something else.
+
 ## What the built-in checks prove
 
 All checks in `verification_report.html` pass for the UM66T. They show that the written files agree with the

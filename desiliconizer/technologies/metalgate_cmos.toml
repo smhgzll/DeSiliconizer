@@ -64,3 +64,18 @@ polish_px = 900          # turn every block larger than this once to see if it f
 min_wire_gap = 7         # clean wires are 12 to 13 px wide; what passes below must be in line or show no outline
 cover_rule = true        # metal narrower than min_gate_metal is a wire, never a gate
 window_links = false     # long windows connect metal to diffusion; did harm in every run so far
+
+# Dies on which only p and n silicon differ in colour (segmentation/wells.py). They were photographed so sharply that the
+# metal shows what lies below it. Over contact windows it is as dark as silicon, but has another colour.
+[two_colours.features]
+metal_l = 195
+metal_min = 155
+by_tint = true           # metal is also what has a colour that the silicon of this die never has
+min_metal_area = 60
+hair_px = 5              # bright lines beside the outlines of the silicon are no metal
+
+[two_colours.repair]
+enabled = false          # breaks are closed by the least gap between wires, read from the photo
+
+[two_colours.segment]
+line_thr = 0             # taken from the contrast of the photo

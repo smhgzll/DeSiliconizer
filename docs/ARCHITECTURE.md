@@ -124,6 +124,25 @@ undamaged metal. Their switches are in `[second_photo.*]` of the technology file
 - *Starved strips* (`connect.py: _starved`): if three or more transistors have no other feed and their strip ends
   below a metal end, a contact is added there. It is marked `inferred`.
 
+## Chips with few colours, or without samples
+
+On the UM66T the four classes have four colours. On most other chips p and n differ, but field and diffusion do not. Then the
+oxide decides (`segmentation/oxide.py`): it is thin only where a gate or a contact was opened, and the edges of these openings
+show as black lines, while other outlines are faint. Metal as wide as a gate over thin oxide is a gate, other metal over thin oxide
+is a contact, and metal over thick oxide only crosses. Field or diffusion follows from the wells (`segmentation/wells.py`), a
+minimum cut over what speaks for a well: the ends of gates show the type of the body, wide areas of one type are well or field
+(`wide_areas`), narrow strips are diffusion.
+
+Without samples (`segmentation/unaided.py`):
+
+1. Every photograph is brought to one lightness and one spread of colours first. The limit between black and faint lines is read from the photograph.
+2. Metal is what is brighter than the largest step of lightness, unless it is green or blue.
+3. Regions of like colour form groups. An outline on thick oxide mostly parts opposite types, a step from thick to thin oxide mostly has one type on both sides. The best split of the groups follows from that.
+4. Which side is p is a guess: the largest region is taken for the n substrate.
+5. On a grainy photograph the region counts more than the single pixel (`region_share`).
+
+The odds in step 3 were counted on one chip, the CD4035A.
+
 ## Logic that is not plain CMOS
 
 Old chips use circuits in which two paths fight for a moment and the better one wins, for example ripple counters

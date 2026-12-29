@@ -19,6 +19,7 @@ from .alike import look_alikes
 from .bridged import below_supply, bridges, ends_at_wire, ends_before_wire
 from .loose import elbow_ends, ends_alone, loose_ends, marked_ends, slotted, with_own_contact
 from .repeat import copies, heal, heal_contacts, pool_median, support
+from .skin import DARK_CONTACT, DARK_END, DARK_MAYBE
 
 EQUAL_PX = 144         # metal within this many pixels has to agree before a place says something about another
 RIM_SEEN = 8.0         # rim across a thin wire in the photo of the metal; plain crossings stay below 5
@@ -166,7 +167,7 @@ def merge_links(uf, links, gates, *, certain=0.97):
             hurt = sum(max(gates[i].conf - 0.5, 0.05) for i in side[a] & side[b])
             if hurt > max(q.conf - 0.5, 0.05) and not (q.ev and q.ev.source == "manual"):
                 refused.append(q)
-                if q.ev is None:                             # a gate mistaken for a crossing
+                if q.ev is None and not getattr(q.site, "narrow", False):       # a gate mistaken for a crossing
                     s = replace(q.site, kind="gate", conf=0.6, why="would short other transistors if it were a crossing")
                     gates.append(s)
                     enter(len(gates) - 1, s)
@@ -503,6 +504,8 @@ def _rejoin(cross, uf, lab, gap=14):
                         inside.append(replace(s))
                     q.box = (min(b[0], c[0]), min(b[1], c[1]), max(b[2], c[2]), max(b[3], c[3]))
                     q.conf = max(q.conf, s.conf)
+                    if s.dark is not None:                   # the window may lie in one of the pieces only
+                        q.dark = max(q.dark or 0.0, s.dark)
                     q.open_end = (q.open_end[0], s.open_end[1])
                     break
             else:
@@ -689,7 +692,7 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
         links.append(Link(rail, ("m", m), 0.6 + 0.35 * c, (int(x + w // 2), int(y + h // 2)), ev))
         links.append(Link(("m", m), ("d", t), 0.6 + 0.35 * c, (int(x + w // 2), int(y + h // 2)), ev))
     for m, q in raw.supplies.items():
-        links.append(Link(GND if q.ground else VDD, ("m", m), q.conf, q.at, Evidence("image", q.conf, q.note)))
+        links.append(Link(GND if q.ground else VDD, ("m", m), q.conf, q.at, Evidence("manual" if q.given else "image", q.conf, q.note)))
     for m, ground, at, text in raw.tied:
         links.append(Link(GND if ground else VDD, ("m", m), 0.7, at, Evidence("inferred", 0.7, text)))
     for m, t, ground, at, text in raw.hooks:
@@ -745,7 +748,8 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
             m = int(n.argmax())
             if v >= RIM_SEEN and n[m] and m not in tie_metal:
                 links.append(Link(("m", m), ("d", t), 0.95, ((x0 + x1) // 2, (y0 + y1) // 2), Evidence("image", 0.95, "contact rim seen in the metal photo")))
-    live = [s for s in raw.sites if s.metal not in tie_metal]
+    live = [s for s in raw.sites if s.metal not in tie_metal
+            and not (s.kind in ("end", "cover") and s.dark is not None and s.dark < DARK_END)]     # plain metal in sight: no contact
     gates = [s for s in live if s.kind == "gate"]
     cross = [s for s in live if s.kind == "cross"]
     if plain_to_see is not None:
@@ -793,7 +797,7 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
     # a contact looks like there; clearly weaker ones beside it stay undecided.
     part, top = UnionFind(), defaultdict(float)
     for s in cross:
-        s.bump = rim_bump(L, f.metal, s.box, s.axis) if lab[s.a] == PD else 0.0
+        s.bump = rim_bump(L, f.metal, s.box, s.axis) if lab[s.a] == PD and s.dark is None else 0.0
         s.copies = 1
         if s.conf > 0.85:
             part.union(uf.find(("d", s.a)), uf.find(("d", s.b)))
@@ -895,6 +899,12 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
             links.append(Link(("m", m or s.metal), ("d", s.a), 0.88, s, Evidence("image", 0.88, "strip and wire end at each other" if m else
                               ENDS_THERE)))
             s.wrapped = True
+        elif s.dark is not None:                             # the metal itself shows its contact windows
+            if s.dark >= DARK_CONTACT:
+                contact(s, Evidence("image", min(0.95, 0.5 + s.dark / 70), f"the metal is {s.dark:.0f} levels darker here, as over a contact window"))
+            elif s.dark >= DARK_MAYBE:
+                s.bump = BUMP_MAYBE + s.dark
+                todo.append(s)
         elif near and lab[s.a] == ND:
             contact(s, Evidence("image", min(0.99, 0.6 + max(q[2] for q in near) / 100), "contact ring"))
         elif s.bump > BUMP_YES and plain_to_see is not None and plain_to_see.no_rim(s.box, s.axis):

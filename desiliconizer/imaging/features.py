@@ -22,6 +22,8 @@ class Features:
     marks: np.ndarray | None = None      # outline response of the photo the metal comes from, if that is another one
     lab2: np.ndarray | None = None       # colours of that photo
     dist2: np.ndarray | None = None      # and the distance to its own metal
+    like: np.ndarray | None = None       # above 0 where a pixel looks like metal, if samples told that
+    silicon: list | None = None          # boxes on bare silicon that the metal was told apart from
     balls: list = field(default_factory=list)        # x, y, radius of bond balls, which count as metal
 
     @property
@@ -73,10 +75,32 @@ def fill_rings(metal, light, *, px=13):
     return metal | fill[lbl].astype(np.uint8)
 
 
-def compute_features(bgr: np.ndarray, *, metal_l: int = 212, metal_min: int = 170,
-                     close_px: int = 7, ridge_px: int = 9, ring_px: int = 13, ball_px: int = 300, min_metal_area: int = 150,
+def unlike_silicon(lab, bright, *, share=99.5, near=4, step=3):
+    """Pixels whose colour the bare silicon of this die never has: metal, also where it is dim over a contact window.
+
+    Such metal is hardly brighter than silicon but browner. The mix of lightness and tint below keeps 97 % of the windows
+    of a K561IE11 where 0.5 % of the silicon passes; lightness alone keeps 95 % and mixed up one kind of silicon with metal.
+    ``bright`` is metal beyond doubt. The limit is read from what lies clear of it.
+    """
+    q = cv2.GaussianBlur(lab, (7, 7), 0).astype(np.float32) @ np.float32([1, 1, 2])
+    bare = cv2.distanceTransform(1 - bright, cv2.DIST_L2, 3)[::step, ::step] > near
+    v = q[::step, ::step][bare]
+    if v.size < 1000:
+        return np.zeros(bright.shape, np.uint8), 0.0
+    lo, mid = np.percentile(v, (5, 50))
+    v = v[v < mid + 2.5 * (mid - lo)]                        # windows of wires too dim to be in ``bright``
+    limit = float(np.percentile(v, share))
+    return (q > limit).astype(np.uint8), limit
+
+
+def compute_features(bgr: np.ndarray, *, metal_l: int = 212, metal_min: int = 170, by_tint: bool = False, given=None,
+                     close_px: int = 7, ridge_px: int = 9, ring_px: int = 13, ball_px: int = 300, min_metal_area: int = 150, hair_px: int = 0,
                      workers: int | None = None) -> Features:
-    """Metal mask, dark-outline response and distance-to-metal for a die image."""
+    """Metal mask, dark-outline response and distance-to-metal for a die image.
+
+    Metal thinner than ``hair_px`` is dropped: bright lines beside the outlines of the silicon, which would join wires.
+    ``given`` is a mask of the metal that was found in another way; the brightness is not asked then.
+    """
     h, w = bgr.shape[:2]
     workers = workers or os.cpu_count() or 4
     lab = np.empty((h, w, 3), np.uint8)
@@ -99,6 +123,12 @@ def compute_features(bgr: np.ndarray, *, metal_l: int = 212, metal_min: int = 17
 
     with ThreadPoolExecutor(workers) as ex:
         list(ex.map(job, _strips(h, workers)))
+    if given is not None:
+        metal = given.astype(np.uint8)
+    elif by_tint:
+        metal |= unlike_silicon(lab, metal)[0]
+    if hair_px:
+        metal = cv2.morphologyEx(metal, cv2.MORPH_OPEN, np.ones((hair_px, hair_px), np.uint8))
     metal = fill_rings(metal, cv2.GaussianBlur(lab[..., 0], (3, 3), 0), px=ring_px)
     n, lbl, st, _ = cv2.connectedComponentsWithStats(metal, connectivity=4)
     keep = st[:, cv2.CC_STAT_AREA] >= min_metal_area

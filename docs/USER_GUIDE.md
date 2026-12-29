@@ -6,6 +6,10 @@ It should have one metal layer, metal gates and no polysilicon, and be photograp
 In such a photograph metal is bright, and p-type and n-type areas have different colours. Chips with
 polysilicon or several metal layers need a new extractor, see [Architecture](ARCHITECTURE.md).
 
+Being supported does not mean that the result is good. Only the UM66T has been read completely so far. On an RCA CD4035A
+the program finds about 200 transistors and 38 gates, but the chip does not run in simulation yet. On five other chips of the
+same technology it finds transistors and no complete gates, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+
 ## 1. Prepare the photograph
 
 Join overlapping fields, listed row by row:
@@ -33,6 +37,12 @@ it cannot align, but it cannot know whether the two chips differ below the metal
 Dark photographs are brightened automatically until their metal is white. The files are not changed.
 
 ## 3. Mark colour samples
+
+**You can try without them.** A project with no samples at all is read by how its surfaces lie to each other: which outlines
+are black steps in the oxide, and what lies on both sides of them. This needs a photograph in which the edges of gates and
+contacts show as black lines. It works on the CD4035A nearly as well as samples do, and badly on the other chips tried.
+Which of the two types is p is then a guess: the largest area is taken for n. If all transistors come out as the
+opposite type, give samples.
 
 The program has to learn the colours of your photograph. Open the project:
 

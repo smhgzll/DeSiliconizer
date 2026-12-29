@@ -38,16 +38,30 @@ class Runs:
         return Runs(*(getattr(self, f)[sel] for f in ("a", "b", "p0", "p1", "s", "e", "metal", "axis")), None if self.most is None else self.most[sel])
 
 
+NECK_CLEAR = 3                    # least width of a strip where the colours are known well enough to tell one from an edge
 EDGE_PX = 5                       # how far the metal of one die may be off against that of another
 
 
-def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5.5, neck_px=5, link_px=3, marks=None, light=None):
+def outline_level(ridge, dist, *, share=0.45, least=14, most=36, off=9):
+    """Threshold for the outlines of the silicon in this photograph: a share of what its plain ones reach.
+
+    In a photo with much contrast a fixed low value finds lines in the blur beside every outline.
+    """
+    r = np.where(dist > off, ridge, 0)
+    k = (ridge >= cv2.dilate(ridge, np.ones((1, 7), np.uint8))) | (ridge >= cv2.dilate(ridge, np.ones((7, 1), np.uint8)))
+    v = r[k & (r > 6)]
+    return float(np.clip(share * np.percentile(v, 75), least, most)) if len(v) > 1000 else float(least)
+
+
+def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5.5, neck_px=5, link_px=3, marks=None, light=None,
+               clear=None):
     """Label tiles; returns (labels int32 with 0 = none, stats array indexed by label, links).
 
     Tiles with the same number in ``links`` can reach each other through a narrow passage
     without crossing metal or an outline: they are one region of the die.
     ``marks`` is the outline response of a second photo; it helps where the first is faint, or
-    dirty: that shows in ``light``, the lightness of the first.
+    dirty: that shows in ``light``, the lightness of the first. ``clear`` tells where the surface looks like one of the
+    marked colours: there a thin strip beside metal is one, not the dark edge of the metal.
     """
     line = (ridge > line_thr).astype(np.uint8)
     if marks is not None:
@@ -62,12 +76,15 @@ def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5
         line |= ((cv2.blur(r, k[::-1]) > line_thr * 0.8) & (ridge > line_thr * 0.4)).astype(np.uint8)
     free = ((metal == 0) & (line == 0)).astype(np.uint8)
     wide = cv2.morphologyEx(free, cv2.MORPH_OPEN, np.ones((link_px, link_px), np.uint8))
+    if clear is not None:
+        neck_px = min(neck_px, NECK_CLEAR)
     if neck_px > 1:                   # cut slits far thinner than any drawn diffusion
         free = cv2.morphologyEx(free, cv2.MORPH_OPEN, np.ones((neck_px, neck_px), np.uint8))
     n, lbl, st, _ = cv2.connectedComponentsWithStats(free, connectivity=4)
     keep = st[:, cv2.CC_STAT_AREA] >= min_area
     if dist is not None:              # drop slivers hugging a metal edge
-        keep &= np.bincount(lbl[dist > sliver_px], minlength=n) > 0
+        far = np.bincount(lbl[dist > sliver_px], minlength=n) > 0
+        keep &= far if clear is None else far | (np.bincount(lbl[clear], minlength=n) > 0.6 * st[:, cv2.CC_STAT_AREA])
     keep[0] = False
     remap = np.zeros(n, np.int32)
     remap[keep] = np.arange(1, keep.sum() + 1)

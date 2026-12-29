@@ -20,13 +20,22 @@ class Supply:
     windows: int              # windows to that body
     against: int              # windows to the other one
     at: tuple                 # x, y of the longest window
+    given: str = ""           # what a person called it; then no window is asked for
 
     @property
     def conf(self):
+        if self.given:
+            return 0.999
+        if not self.windows:
+            return 0.8
         return round(min(0.99, 1 - 0.5 / (1 + self.windows)) * self.windows / (self.windows + self.against), 3)
 
     @property
     def note(self):
+        if self.given:
+            return f"set by user: this metal is {self.given}"
+        if not self.windows:
+            return f"contacts lead from it to the {'ground' if self.ground else 'power'} line"
         return f"{self.windows} long contacts to the {'p-well' if self.ground else 'n-substrate'} below: {'ground' if self.ground else 'power'} line"
 
 
@@ -83,6 +92,19 @@ def find_supplies(windows, tiles, lab, ml, *, least=3, share=0.9):
         if len(v) >= least and len(v) >= share * (len(v) + len(u)):
             q = max(v, key=lambda w: max(w[2] - w[0], w[3] - w[1]))
             out[m] = Supply(v is well, len(v), len(u), (int(q[0] + q[2]) // 2, int(q[1] + q[3]) // 2))
+    return out
+
+
+SUPPLY_NAMES = {"vdd": False, "vcc": False, "power": False, "gnd": True, "vss": True, "ground": True}
+
+
+def given_supplies(names, ml):
+    """{metal: Supply} for the pads a person has named after a supply pin, as a data sheet tells them."""
+    out = {}
+    for q in names:
+        ground, x, y = SUPPLY_NAMES.get(str(q["name"]).strip().lower()), int(q["x"]), int(q["y"])
+        if ground is not None and 0 <= y < ml.shape[0] and 0 <= x < ml.shape[1] and ml[y, x]:
+            out[int(ml[y, x])] = Supply(ground, 0, 0, (x, y), str(q["name"]))
     return out
 
 

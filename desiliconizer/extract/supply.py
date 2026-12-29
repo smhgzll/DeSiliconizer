@@ -11,7 +11,7 @@ from collections import defaultdict
 import numpy as np
 
 from ..segmentation.classes import ND, PD
-from ..segmentation.supply import beside, metal_of
+from ..segmentation.supply import Supply, beside, metal_of
 
 
 def runs_on(metal, s, *, far=26, near=9):
@@ -81,6 +81,31 @@ def reread(sites, supplies, windows, lab, ml, metal, lines, *, seen=0.7):
             s.kind, s.plain, s.tip, s.wrapped, s.conf = "cross", True, False, False, 0.9
             s.why = f"rule: a {'ground' if q.ground else 'power'} line runs straight over it, and a transistor there would {'never' if dead else 'always'} conduct; here: {s.why}"
         out.append(s)
+    return out
+
+
+def led_to(d, raw, *, sure=450):
+    """{metal: Supply} for the metal that contacts connect to a supply, except inputs of gates.
+
+    A metal over a PMOS at power and an NMOS at ground is the input of a gate. If a single contact seems to lead from
+    there to a supply, that contact is what to doubt; several good ones (``sure``, as min_cut counts them) say that the
+    transistors are misread.
+    """
+    from .connect import min_cut
+    at, out = defaultdict(set), {}
+    for t in d.transistors:
+        x0, y0, x1, y1 = (int(v) for v in t.bbox)
+        below = np.bincount(raw.metal_lbl[y0:y1 + 1, x0:x1 + 1].ravel())
+        below[0] = 0
+        at[int(below.argmax())] |= {(t.type, r) for r in (d.vdd, d.gnd) if r in (t.source, t.drain)}
+    for n in d.nets:
+        if n.id not in (d.vdd, d.gnd):
+            continue
+        for m in (int(m) for m in n.metal if m not in raw.supplies):
+            if {("pmos", d.vdd), ("nmos", d.gnd)} <= at[m] and min_cut(raw.links, ("m", m), ("s", 0 if n.id == d.gnd else 1))[1] < sure:
+                continue
+            x, y, w, h = (int(v) for v in raw.metal_stats[m, :4])
+            out[m] = Supply(n.id == d.gnd, 0, 0, (x + w // 2, y + h // 2))
     return out
 
 

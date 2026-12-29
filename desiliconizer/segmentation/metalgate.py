@@ -22,11 +22,13 @@ from ..imaging.features import Features
 from . import fusion
 from .classes import CLASSES, DIFF, ND, NF, PD, PF, WELL      # noqa: F401 (used by others from here)
 from .contacts import Seen, beside, confirmed, edge_windows, long_windows, not_outlines, off_bars, ring_contacts, seen_contacts as find_contacts
+from .colours import EITHER, colour_samples, told_by_samples
 from .copies import tile_copies
 from .outlines import outline_evidence
 from .slits import SLIT_CAP, between_edges, n_or_p, tile_colours
 from .supply import body_evidence, find_supplies
-from .tiles import Runs, cut_islands, find_runs, make_tiles
+from .tiles import Runs, cut_islands, find_runs, make_tiles, outline_level
+from . import oxide, unaided, wells
 
 KNOTS = np.array([4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 45, 60, 90], float)
 EDGES = np.r_[0, (KNOTS[1:] + KNOTS[:-1]) / 2]
@@ -105,6 +107,11 @@ class Segmentation:
     contacts: Seen | None = None     # contacts plain to see, if a second photo shows the metal
     problem: Problem | None = None
     edges: np.ndarray | None = None  # x0, y0, x1, y1, side of contact windows open to the edge of the metal
+    two_colours: bool = False        # only p and n differ in colour on this die (see wells.py)
+    skin: tuple | None = None        # known, tint, dark, shade: the metal's own surface (wells.surface), if it shows what lies below
+    opened: np.ndarray | None = None # -1 to +1 on metal: over thin oxide, over thick oxide (oxide.py)
+    thick: np.ndarray | None = None          # oxide over every region, -1 (thin) to +1 (thick)
+    samples: list | None = None              # colour samples (x0, y0, x1, y1, class) that were used, found or given
 
     @property
     def label(self):
@@ -175,8 +182,10 @@ def _tie_near(mu, sd):
     return mu, sd
 
 
-def fit_colour_model(f: Features, seeds, lab=None, near=None):
-    """Per-class Lab mean/std versus distance to metal, from labelled rectangles."""
+def fit_colour_model(f: Features, seeds, lab=None, near=None, lent=False):
+    """Per-class Lab mean/std versus distance to metal, from labelled rectangles.
+
+    ``lent``: a class without samples looks like the other one of its type, instead of being an error."""
     lab, near = (f.lab, f.colour_dist) if lab is None else (lab, near)
     acc = {c: [] for c in range(4)}
     for x0, y0, x1, y1, c in seeds:
@@ -184,6 +193,8 @@ def fit_colour_model(f: Features, seeds, lab=None, near=None):
         ok = (f.metal[s] == 0) & (f.ridge[s] < 8) & (near[s] > 0)
         acc[CLASSES.index(c)].append(np.c_[_chan(lab[s][ok]), _dist_bin(near[s][ok])])
     mu, sd = np.zeros((4, NK, 3)), np.full((4, NK, 3), 6.0)
+    if lent:
+        acc = {c: v if sum(map(len, v)) >= 40 else acc[{NF: ND, ND: NF, PF: PD, PD: PF}[c]] for c, v in acc.items()}
     for c, v in acc.items():
         if not v:
             raise ValueError(f"no calibration seeds for class {CLASSES[c]}")
@@ -364,6 +375,11 @@ LINE, ALIGNED, WEAK, CORNER, HIDDEN, COPY = range(6)
 COPY_W = 0.7                # results are flat for 0..0.7 and WELL_LINE -1.5..-0.5 (docs/BENCHMARKS.md)
 THIN_WIRE_PX = 24
 CUT_PX = 3
+FAINT = 85                  # lightness; the lines around diffusions and wells are darker (oxide.py)
+REGION = 0.7                # the most that a region has to say about its pixels on a die without samples, see region_share
+CLEAR_KIND = 0.5            # how clearly a region has to be p or n to be read as a whole
+CLEAR_OXIDE, CLEAR_COLOUR = 0.5, 0.2      # how well the oxide of a region, or of a sample, has to be known to read colours by it
+KNOWN_COLOUR = 2.5          # standard deviations from the nearest colour sample
 LINK_PX = 2                 # narrowest passage that counts; on test dies regions joined by one were always of one class
 WIRE_PX = 8                 # thinnest wire
 STRIP_PX = 24, 90           # width of the strips that pass below bundles of wires
@@ -743,7 +759,14 @@ def _alike(t, pairs, st, tol=5):
 def segment(f: Features, seeds, *, line_thr=14, em_iters=0, roi=None, overrides=None, supply_windows=False,
             second_colours=False, seen_contacts=False, polarity_worth=1.0, polarity_cap=80.0, open_px=OPEN_PX, open_cap=60.0,
             corner_gap=12, outline_kinds=False, hidden_well=1.0, well_line=-WELL_LINE,
-            polish_px=0, slits=False) -> Segmentation:
+            polish_px=0, slits=False, colours="auto") -> Segmentation:
+    """Class of every region between metal and outlines.
+
+    ``colours``: "four" if p+, n+, substrate and well differ in colour, "two" if only p and n do (see wells.py),
+    "learned" if one class has several colours, each marked by a sample (see colours.py), "auto" to tell the first two apart.
+    """
+    if colours in ("two", "learned") or colours == "auto" and wells.two_coloured(f.lab, seeds):
+        return _segment_two(f, seeds, line_thr=line_thr, roi=roi, overrides=overrides, learned=colours == "learned")
     x0, y0, x1, y1 = roi or active_area(f)
     ridge = np.full(f.shape, 255, np.uint8)
     ridge[y0:y1, x0:x1] = f.ridge[y0:y1, x0:x1]
@@ -911,6 +934,158 @@ def segment(f: Features, seeds, *, line_thr=14, em_iters=0, roi=None, overrides=
     doubt[grp[0]] = False
     edges = edge_windows(f.metal, f.marks) if contacts is not None else None
     return Segmentation(tiles, st, runs, post[grp], mu, sd, told, doubt[grp], windows, contacts, Problem(grp, x, U, ea, eb, T, st), edges)
+
+
+LARGE_PX = 5000             # from this area on the colour of a region counts more, by the root of the area
+TWO_SURE = 25.0             # nats for a class that colour and well agree on, on a die with two colours
+
+
+ONE_STRIP = 30.0            # nats against field on one side of a wire and diffusion of that colour on the other, in one straight strip
+
+
+def strip_pairs(runs, st, *, off=6, wide=(14, 90), metal=(6, 60), least=8):
+    """(regions, regions) that lie in line on both sides of a wire or a gate and are equally wide: pieces of one strip."""
+    k = np.flatnonzero((runs.a != runs.b) & (runs.a > 0) & (runs.b > 0) & (runs.metal >= metal[0]) & (runs.metal <= metal[1])
+                       & (runs.length >= least))
+    c = np.where(runs.axis[k] == 1, 1, 0)                    # the coordinate across the strip
+    lo = np.stack([st[runs.a[k], c], st[runs.b[k], c]])
+    size = np.stack([st[runs.a[k], c + 2], st[runs.b[k], c + 2]])
+    ok = (np.abs(lo[0] - lo[1]) <= off) & (np.abs((lo + size)[0] - (lo + size)[1]) <= off) & (size.min(0) >= wide[0]) & (size.max(0) <= wide[1])
+    q = np.unique(np.sort(np.c_[runs.a[k], runs.b[k]][ok], axis=1), axis=0)
+    return q[:, 0], q[:, 1]
+
+
+def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, black=oxide.BLACK):
+    """(tiles, stats, links, runs, thick, opened, shade): the regions of a die whose surfaces samples tell apart, and the oxide on them.
+
+    ``black``: the edges of openings are darker than this, other outlines lighter; None if the photograph does not show the
+    difference. Then ``thick`` is +1 everywhere and ``opened`` is None."""
+    light = f.lab[..., 0]
+    tiles, st, links = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=light, clear=clear)
+    runs = find_runs(tiles, f.metal)
+    if black is None:
+        return tiles, st, links, runs, np.ones(len(st)), None, np.ones(len(seeds))
+    samples = colour_samples(f.lab, f.dist, f.metal, seeds)
+    shade, _ = oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black)
+    rim = oxide.rims(light, f.metal, tiles, shade[which] < 0, black=black + 6)
+    if rim.any():
+        tiles, st, links = oxide.with_rims(tiles, st, links, rim)
+        runs = find_runs(tiles, f.metal)
+    _, thick = oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black)
+    n = len(st)
+    colour = np.bincount(tiles.ravel(), q.ravel(), n) / np.maximum(1, np.bincount(tiles.ravel(), minlength=n))
+    tiles, st, links, joined = oxide.without_faint_lines(tiles, st, links, f.ridge, find_runs(tiles, f.metal, max_gap=10, min_len=3), thick, colour)
+    if joined:
+        runs = find_runs(tiles, f.metal)
+    _, thick = oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black)
+    for last in (False, True):
+        opened, thinner = oxide.around_metal(light, thick, tiles, f.metal, black=black)
+        opened = oxide.open_beside(oxide.between_openings(opened, thinner, f.metal), light, f.metal, rim, black=black)
+        if not last:                                         # what lies beside an opened stretch without a step is thin as well
+            thick = oxide.thin_beside(light, thick, tiles, f.metal, oxide.bridged(opened, f.metal), black=black)
+    return tiles, st, links, runs, thick, opened, shade
+
+
+def _found_samples(f: Features, ridge, line_thr):
+    """(samples, black level, n or p of every pixel) without a person (segmentation/unaided.py): surfaces first, then their
+    oxide, then p and n. The last is read region by region, so the grain of a photograph does not matter; 0 where not known."""
+    light = f.lab[..., 0]
+    tiles, st, _ = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=light)
+    boxes = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr).samples()
+    q, _, odd, which = told_by_samples(f.lab, f.dist, f.metal, boxes)
+    runs = find_runs(tiles, f.metal)
+    at = np.flatnonzero((runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= 16) & (runs.length >= 8))
+    black = oxide.black_level(oxide.outline_darkness(light, runs, at), np.minimum(runs.length[at], 60))
+    tiles, st, _, runs, thick, _, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, (odd < KNOWN_COLOUR) & (f.ridge <= line_thr), black)
+    seen = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr)
+    lines = unaided.outlines(runs, lambda at: oxide.outline_darkness(light, runs, at), seen.colour)
+    kind = unaided.n_or_p_silicon(seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use)
+    return seen.samples(kind, thick, unaided.SAMPLES), black, np.where(np.abs(kind) > CLEAR_KIND, kind, 0).astype(np.float32)[tiles]
+
+
+def region_share(q, kind, *, clean=0.85, grainy=0.70):
+    """What part of the reading of a pixel its region takes, from 0 to ``REGION``.
+
+    Pixels show more detail than regions, as long as the photograph is clean: then nearly all of them read like the region
+    that they lie in. The more of them do not, the more of what they show is grain.
+    """
+    on = (kind != 0) & (q != 0)
+    agree = float((np.sign(q[on]) == np.sign(kind[on])).mean()) if on.any() else 1.0
+    return REGION * float(np.clip((clean - agree) / (clean - grainy), 0, 1))
+
+
+def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, learned=False) -> Segmentation:
+    """The same for a die on which only p and n differ in colour: the wells are searched for first.
+
+    ``learned``: every sample is a colour of its own (segmentation/colours.py); without samples they are searched for
+    (segmentation/unaided.py). ``line_thr`` 0: taken from the photograph."""
+    x0, y0, x1, y1 = roi or active_area(f)
+    ridge = np.full(f.shape, 255, np.uint8)
+    ridge[y0:y1, x0:x1] = f.ridge[y0:y1, x0:x1]
+    line_thr = line_thr or outline_level(f.ridge[y0:y1, x0:x1], f.dist[y0:y1, x0:x1])
+    black, kind = oxide.BLACK, None
+    if learned and not seeds:
+        seeds, black, kind = _found_samples(f, ridge, line_thr)
+    if learned:
+        q, on, odd, which = told_by_samples(f.lab, f.dist, f.metal, seeds)
+        free = (cv2.dilate(f.metal, np.ones((5, 5), np.uint8)) == 0).astype(np.float32)
+        q, on = q * free, np.where(free > 0, on, np.nan)
+        dark = f.ridge > line_thr                            # an outline has the colour of neither side
+        q[dark], on[dark & (free > 0)] = 0, 0
+        if kind is not None:
+            share = region_share(q, kind)
+            q = np.where((kind != 0) & (q != 0), share * kind + (1 - share) * q, q)
+        clear = (odd < KNOWN_COLOUR) & ~dark
+    else:
+        q, free = wells.p_or_n(f.lab, f.metal, seeds)
+    ridge[wells.colour_edges(q, free)] = 255
+    if not learned:
+        tiles, st, links = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=f.lab[..., 0])
+        runs, opened = find_runs(tiles, f.metal), None
+    else:
+        tiles, st, links, runs, thick, opened, shade = _regions_and_oxide(f, ridge, line_thr, seeds, q, which, clear, black)
+        for on_it, like in ((thick < -CLEAR_OXIDE, shade < CLEAR_COLOUR), (thick > CLEAR_OXIDE, shade > -CLEAR_COLOUR)):
+            told = told_by_samples(f.lab, f.dist, f.metal, seeds, only=like)[0] if like.any() else q      # one oxide, fewer colours to mistake
+            if kind is not None:
+                told = np.where(kind != 0, share * kind + (1 - share) * told, told)
+            q = np.where(on_it[tiles] & (tiles > 0) & (q != 0), told, q)
+    n = len(st)
+    known, fixed = [], {}
+    for x, y, c in overrides or ():
+        t = tile_at(tiles, x, y)
+        if not t:
+            raise ValueError(f"manual class {c} at ({x}, {y}): no region there, only metal or an outline")
+        fixed[t] = CLASSES.index(c)
+        a, b, w, h = (int(v) for v in st[t, :4])
+        known.append((a, b, a + w, b + h, bool(WELL[fixed[t]])) if max(w, h) < 200 else (x - 4, y - 4, x + 4, y + 4, bool(WELL[fixed[t]])))
+    skin = (*wells.surface(f.lab, f.metal), cv2.morphologyEx(f.lab[..., 0], cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
+    wide = None if opened is None else wells.wide_areas(q, (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2))
+    inside, _ = wells.find_wells(q, free, on if opened is not None else wells.tint_beside(*skin[:3]), f.dist,
+                                 votes=oxide.gate_votes(f.metal, opened, q, free) if opened is not None else wells.end_votes(f.metal, q, free), known=known, wide=wide,
+                                 alone=1.0 if opened is not None else wells.ALONE)
+    cls, trust = wells.classes_of(tiles, n, q, inside)
+    # A large region has hundreds of neighbours, and the few that are read wrong must not outvote its own colour.
+    U = TWO_SURE * (trust * np.sqrt(np.maximum(st[:, 4] / LARGE_PX, 1)))[:, None] * (1 - np.eye(4)[cls])
+    for t, c in fixed.items():
+        U[t] = 80.0
+        U[t, c] = 0.0
+    line = (runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= 12) & (runs.length >= 6)
+    weight = np.clip(runs.length[line] / 25.0, 0.5, 1.0)
+    if learned:                                              # shades of one surface part regions as well: no real line lies between them
+        weight *= np.clip((FAINT - oxide.outline_darkness(f.lab[..., 0], runs, np.flatnonzero(line))) / 20, 0, 1)
+    ea, eb, et, ew = merge_edges(runs.a[line], runs.b[line], np.full(line.sum(), LINE), weight, n)
+    T = -_pair_tables()[et] * ew[:, None, None]
+    a, b = strip_pairs(runs, st)
+    one = np.zeros((4, 4))
+    one[NF, ND] = one[ND, NF] = one[PF, PD] = one[PD, PF] = ONE_STRIP
+    ea, eb, T = np.r_[ea, a], np.r_[eb, b], np.concatenate([T, np.repeat(one[None], len(a), 0)])
+    x = fusion.descend(U.argmin(1), U, ea, eb, T)
+    post = fusion.local_posterior(x, U, ea, eb, T)
+    # samples of which only the type was known take the class of the region that they lie in
+    seeds = [(*q[:4], CLASSES[x[tiles[(q[1] + q[3]) // 2, (q[0] + q[2]) // 2]]] if q[4] in EITHER else q[4]) for q in seeds]
+    mu, sd = fit_colour_model(f, seeds, lent=learned)
+    return Segmentation(tiles, st, runs, post, mu, sd, ring_contacts(f.metal, f.ridge), trust < 0.2, np.zeros((0, 5), int), None,
+                        Problem(np.arange(n), x, U, ea, eb, T, st), None, two_colours=True, skin=skin, opened=opened, thick=thick if opened is not None else None, samples=seeds)
 
 
 def doubtful_blocks(seg: Segmentation, *, near=60, min_tiles=12):

@@ -20,6 +20,7 @@ from .extract.eaten import complete_eaten
 from .extract.metalgate import Raw, extract
 from .extract.faint import common_strips, follow, other_half
 from .extract.polarity import settle
+from .extract.supply import led_to, reread
 from .extract.reconsider import reconsider
 from .extract.recurring import odd_ones
 from .extract.underpass import underpasses
@@ -31,10 +32,13 @@ from .recon.blocks import find_blocks
 from .recon.logic import Logic, recognise
 from .ir.model import Issue
 from .segmentation.classes import ND, PD
+from .segmentation.colours import learned_metal
+from .segmentation.unaided import bare_silicon, colour_gain, stretched
 from .segmentation.boxes import below_contacts
 from .segmentation.halves import part_halves
 from .segmentation.metalgate import doubtful_blocks, doubtful_devices, note_devices, Segmentation, active_area, segment, tile_at, unparted
-from .segmentation.repair import bridge_seen, cracks, Repair, repair_metal
+from .segmentation.wells import two_coloured
+from .segmentation.repair import bridge_seen, cracks, dark_gaps, drawn_gap, end_to_end, one_wire, outlined_gaps, Repair, repair_metal, slivers, stepped, too_near
 
 
 class Cancelled(Exception):
@@ -56,6 +60,8 @@ class Result:
 
 def _section(tech, project, name):
     two = tech.get("second_photo", {}).get(name, {}) if "metal" in project.images else {}
+    if tech.get("few_colours"):                              # set by _features
+        two = {**two, **tech.get("two_colours", {}).get(name, {})}
     d = {**tech.get(name, {}), **two, **project.options.get(name, {})}
     return d
 
@@ -79,19 +85,48 @@ def _load(project, tech, role, note):
     return im
 
 
+SILICON_LIGHT = 126.0       # lightness of the bare silicon that the limits for outlines hold for
+
+
+def silicon_light(lab, boxes):
+    return max(float(np.median([np.median(lab[y0:y1, x0:x1, 0]) for x0, y0, x1, y1 in boxes])), 1.0)
+
+
 def calibration(project):
     s = [(*map(int, q["box"]), q["cls"]) for q in project.annotations.seeds]
     missing = {"NF", "PF", "PD", "ND"} - {q[4] for q in s}
-    if missing:
+    if s and missing:
         raise ValueError("colour calibration is incomplete: mark at least one example of "
                          + ", ".join(sorted(missing)) + " (GUI: Annotate > Colour sample)")
     return s
 
 
-def _features(project, tech, note):
+def _features(project, tech, note, seeds):
     top = _load(project, tech, "top", note)
+    learned = tech["learned"] = _section(tech, project, "segment").get("colours") == "learned" or not seeds
+    lab = cv2.cvtColor(top, cv2.COLOR_BGR2LAB)
+    tech["few_colours"] = "metal" not in project.images and (learned or two_coloured(lab, seeds))
+    boxes = [q[:4] for q in seeds] or bare_silicon(lab)
+    if not seeds:
+        note("no colour samples given: metal is told by its lightness, p and n silicon by how the surfaces lie to each other")
+    elif learned:
+        note(f"{len(seeds)} samples tell p from n silicon; the wells are searched for by what lies in them")
+    elif tech["few_colours"]:
+        note("only p and n silicon differ in colour here: the wells are searched for by what lies in them")
     opts = _section(tech, project, "features")
-    f = compute_features(top, **opts)
+    metal, like = learned_metal(lab, boxes) if learned else (None, None)
+    if learned:                                              # how dark a line is only means something against the silicon beside it
+        gain = SILICON_LIGHT / silicon_light(lab, boxes)
+        if not 0.9 < gain < 1.1:
+            note(f"silicon is {'brighter' if gain < 1 else 'darker'} here than on the photographs known so far: lightness times {gain:.2f}")
+            top = cv2.convertScaleAbs(top, alpha=gain)
+    f = compute_features(top, given=metal, **opts)
+    f.like, f.silicon = like, boxes
+    if not seeds:
+        vivid = colour_gain(f.lab, metal)
+        if vivid != 1:
+            note(f"colours of the silicon times {vivid:.1f}, to the spread that the distances between colours are meant for")
+            f.lab = stretched(top, f.lab, metal, vivid)
     for role in ("active", "metal"):
         if role not in project.images:
             continue
@@ -196,7 +231,7 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
 
     stage("load and preprocess", 0.02)
     seeds = calibration(project)
-    f = _features(project, tech, note)
+    f = _features(project, tech, note, seeds)
     _manual_outlines(project, f)
     roi = tuple(project.roi) if project.roi else active_area(f)
     scale = scale_problem(tech, f.metal)
@@ -217,12 +252,62 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
                 f.metal[b:d, a:c] = 1
             repairs = [*repairs, *more]
         note(f"{len(repairs)} breaks bridged")
+    if tech["few_colours"]:                                   # sharp enough to show how close wires are drawn
+        least = drawn_gap(f.metal)
+        more = []
+        if least:
+            f.metal[slivers(f.metal)] = 0
+            steps = stepped(f.metal, f.like, least - 2) if f.like is not None else []
+            for q in steps:
+                a, b, c, d = q.box
+                mask[b:d, a:c] |= 1 - f.metal[b:d, a:c]
+                f.metal[b:d, a:c] = 1
+            repairs = [*repairs, *steps]
+            if steps:
+                note(f"{len(steps)} dark lines across wires bridged: a wire looks like that where it climbs a step")
+            climbs = one_wire(f.metal, f.like, least - 2) if f.like is not None else []
+            for q, at in climbs:
+                mask[at], f.metal[at] = 1, 1
+            repairs = [*repairs, *(q for q, _ in climbs)]
+            if climbs:
+                note(f"{len(climbs)} more where less than a drawn gap is dark between two pieces of metal")
+            for q, at in too_near(f.metal, least // 2):
+                mask[at], f.metal[at] = 1, 1
+                more.append(q)
+            for q in end_to_end(f.metal, least - 2):
+                a, b, c, d = q.box
+                mask[b:d, a:c] |= 1 - f.metal[b:d, a:c]
+                f.metal[b:d, a:c] = 1
+                more.append(q)
+        repairs = [*repairs, *more]
+        if more:
+            note(f"{len(more)} cracks closed that are narrower than any gap between two wires here ({least} px)")
+        hidden = []
+        while found := outlined_gaps(f.metal, f.lab[..., 0] * np.float32(100 / 255)) if len(hidden) < 1000 else []:
+            for q in found:
+                a, b, c, d = q.box
+                mask[b:d, a:c] |= 1 - f.metal[b:d, a:c]
+                f.metal[b:d, a:c] = 1
+            hidden += found
+        repairs = [*repairs, *hidden]
+        if hidden:
+            note(f"{len(hidden)} breaks below dirt bridged, where both edge lines of the wire go on")
+        darkest = min(float(np.median(f.lab[b:d, a:c, 0])) for a, b, c, d in f.silicon) if tech["learned"] else None
+        dark = dark_gaps(f.metal, f.lab[..., 0], silicon=darkest, near=min(22, least - 1) if least else 22)
+        for q, at in dark:
+            mask[at], f.metal[at] = 1, 1
+        repairs = [*repairs, *(q for q, _ in dark)]
+        if dark:
+            note(f"{len(dark)} gaps closed where a wire ends at dirt and no silicon is seen before the next one")
     _manual_metal(project, f.metal)
     f.dist = cv2.distanceTransform(1 - f.metal, cv2.DIST_L2, 5)
 
     stage("segment diffusion and well", 0.45)
     an = project.annotations
-    seg = segment(f, seeds, roi=roi, overrides=[(q["x"], q["y"], q["cls"]) for q in an.tiles], **_section(tech, project, "segment"))
+    how = _section(tech, project, "segment")
+    if tech["learned"]:
+        how["colours"] = "learned"
+    seg = segment(f, seeds, roi=roi, overrides=[(q["x"], q["y"], q["cls"]) for q in an.tiles], **how)
     note(f"{len(seg.stats) - 1} regions")
 
     stage("find transistors and contacts", 0.75)
@@ -235,11 +320,12 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
     if whole:
         note(f"{len(whole)} regions read like the strip or field beside them: no line lies between")
         seg = seg.with_classes([t for t, _, _ in whole], [c for _, c, _ in whole], for_good=True)
-    seg, raw, settled = settle(seg, lambda s: extract(f, s, **_section(tech, project, "extract")), f.metal)
+    read = lambda s: extract(f, s, names=project.annotations.nets, **_section(tech, project, "extract"))     # noqa: E731
+    seg, raw, settled = settle(seg, read, f.metal)
     doubtful = doubtful_blocks(seg)
     if settled or doubtful:
         note(f"{len(settled) + len(doubtful)} blocks of doubtful polarity, {len(settled)} settled by what their metal does")
-    seg, raw, changed = reconsider(seg, raw, lambda s: extract(f, s, **_section(tech, project, "extract")), f.metal,
+    seg, raw, changed = reconsider(seg, raw, read, f.metal,
                                    joined=[(t, o) for t, _, o in whole])
     if changed:
         note(f"{len(changed)} places read the other way: transistors come to life there")
@@ -268,13 +354,22 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
     if rows:
         note(f"{len(rows)} rows of transistors show the strip behind them")
     if rows or copied or slits or boxed or parted or relaxed or mended or eaten:
-        raw = extract(f, seg, **_section(tech, project, "extract"))
+        raw = read(seg)
     _manual_sites(project, raw)
 
     stage("connect nets", 0.87)
     connect = lambda s, r: build(f, s, r, project.name, repairs=repairs,                       # noqa: E731
                                  overrides={"contacts": {(q["x"], q["y"]): q["present"] for q in an.contacts}}, **_section(tech, project, "connect"))
     d = connect(seg, raw)
+    for _ in range(3 if seg.skin is not None and seg.opened is None and raw.supplies else 0):
+        more = led_to(d, raw)
+        before = sum(q.kind == "gate" for q in raw.sites)
+        raw.sites = reread(raw.sites, more, [], seg.label, raw.metal_lbl, f.metal, f.ridge)
+        plain = before - sum(q.kind == "gate" for q in raw.sites)
+        if not plain:
+            break
+        note(f"{plain} places below lines that contacts connect to a supply read as crossings")
+        d = connect(seg, raw)
     needy, half, halves = one_way(d) if f.marks is not None else ((), (), ())
     seg, faint = follow(seg, f.metal, f.ridge, f.marks, needy)
     seg, sources = other_half(seg, f.metal, raw.metal_lbl, f.ridge, f.marks, half)
@@ -310,7 +405,7 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
         seg, late = common_strips(seg, f.metal, raw.metal_lbl, raw.supplies, f.ridge, f.marks)
         rows += late
     if faint or turned or drains or below_wires or tied or paired or odd or deep:
-        raw = extract(f, seg, **_section(tech, project, "extract"))
+        raw = read(seg)
         add_gates(raw, [q[3] for q in turned])
         if pass_below(raw, below_wires):
             note(f"{len(below_wires)} gates read as crossings: nothing else would drive their nets")
