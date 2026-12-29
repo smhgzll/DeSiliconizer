@@ -97,7 +97,7 @@ def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=
     w, like = w + w.T, _alike(samples)
     like /= np.maximum(like.sum(1, keepdims=True), 0.3)
     big = 1 + np.argsort(-stats[1:, 4])[:largest]
-    field = of[big].max(0) > 0.5
+    field = _field_samples(of[big])
     x = _settle(np.where(field, 1.0, 0.0), lambda x: w @ x / 30 + like @ x, field)
     # Beside metal as well: one black line on the way over it leads into an opening, two lead in and out again.
     over = np.flatnonzero((runs.a != runs.b) & (runs.metal > 0) & (runs.e - runs.s <= runs.metal + 2 * widest) & (runs.length >= least))
@@ -115,6 +115,18 @@ def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=
         heard = of * np.minimum(count.sum(1), 200)[:, None] * (np.abs(around) > 0.3)[:, None]
         x = np.where(field, 1.0, (heard.T @ around + FEW * (like @ x)) / (heard.sum(0) + FEW))
     return x, y
+
+
+def _field_samples(of, *, levels=(0.5, 0.35, 0.25, 0.15)):
+    """Which samples show open field: those that make up much of one of the largest regions. ``of``: share of every sample in these.
+
+    With many samples several share one surface, and none of them makes up half of a region any more. So the level is
+    lowered until the samples found cover most of every second region."""
+    for level in levels:
+        field = of.max(0, initial=0) > level
+        if (of[:, field].sum(1) > 0.5).mean() >= 0.5:
+            break
+    return field
 
 
 def _settle(x, field_of, fixed=None):

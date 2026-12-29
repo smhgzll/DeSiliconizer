@@ -183,6 +183,10 @@ def bond_balls(lab, metal, *, ball_px=300, step=8):
                 continue
             if m[py, px].mean() <= 0.1:                      # a stain on bare oxide, not on a pad
                 continue
+            inner = np.zeros(m.shape, np.uint8)
+            cv2.drawContours(inner, [c], -1, 1, -1)
+            if m[inner > 0].mean() > 0.1:                    # wires close together: a ball hides them (0.3 % on the UM66T, a quarter or more here)
+                continue
             if all(np.hypot(x * step - q[0], y * step - q[1]) > q[2] for q in out):
                 out.append((int(x * step), int(y * step), int(rad * step), c * step + step // 2))
     return out

@@ -122,6 +122,14 @@ def test_output_pad_is_no_supply():
     assert not _pad_rails(uf, lab, gates, {1: (5, 5)}, (("s", 1), ("s", 0)))
 
 
+def test_dark_silicon_between_close_wires_is_no_ball():
+    lab, metal = ball_picture(True)
+    for x in range(420, 800, 60):                            # a transistor folded up: wires stay visible, a ball would hide them
+        metal[420:780, x:x + 20] = 1
+        lab[420:780, x:x + 20, 0] = 100
+    assert not bond_balls(lab, metal)
+
+
 def test_pads_are_solid_metal_or_below_a_ball():
     metal = np.zeros((900, 900), np.uint8)
     metal[100:400, 100:400] = metal[600:620, 100:800] = 1

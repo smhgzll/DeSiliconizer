@@ -81,6 +81,19 @@ def test_neighbours_correct_a_region_of_misleading_colour():
     assert np.sign(unaided.n_or_p_silicon(*given)[41]) == kind[41]
 
 
+def test_a_reading_that_went_astray_is_outvoted(monkeypatch):
+    kind, *given = patchwork()
+    one, calls = unaided.one_reading, []
+
+    def reading(*a, **w):
+        calls.append(w["seed"])
+        return one(*a, **w) * (-1 if w["seed"] == 2 else 1)
+
+    monkeypatch.setattr(unaided, "one_reading", reading)
+    assert (np.sign(unaided.n_or_p_silicon(*given)) == kind).all()
+    assert len(calls) == 4 * len(unaided.STARTS)
+
+
 def test_samples_lie_in_one_region_and_are_labelled():
     tiles = np.zeros((90, 120), np.int32)
     tiles[2:88, 2:58], tiles[2:88, 62:118] = 1, 2
@@ -155,6 +168,13 @@ def test_regions_speak_for_their_pixels_only_where_the_photograph_is_grainy():
     assert metalgate.region_share(noisy(0.05), kind) == 0
     assert metalgate.region_share(noisy(0.45), kind) == metalgate.REGION
     assert metalgate.region_share(np.zeros_like(kind), kind) == 0
+
+
+def test_open_field_is_found_however_many_samples_share_it():
+    few = np.array([[0.9, 0.1, 0.0], [0.8, 0.1, 0.1], [0.3, 0.6, 0.1]])
+    assert list(oxide._field_samples(few)) == [True, True, False]
+    many = np.array([[0.3, 0.3, 0.3, 0.1], [0.3, 0.3, 0.3, 0.1]])                       # no sample makes up half of a region
+    assert list(oxide._field_samples(many)) == [True, True, True, False]
 
 
 # --- wells ---

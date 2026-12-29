@@ -21,11 +21,12 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 
 - **A second real chip.** In progress. The RCA CD4035A gives 207 transistors and 38 gates, but a clock driver and some gates
   of the input circuits are missing, so it does not run in simulation. Six more photographs of the same technology give
-  transistors but no complete gates, see [Benchmarks](BENCHMARKS.md#other-real-chips).
-- **Finding the wells on other chips.** This is what fails there: one of the two types is nearly missing in every bad result.
-  Where the photograph shows no black steps in the oxide (K561IE11, MC14534), there is hardly any evidence for wells yet.
-- **Which type is p, without samples.** The program takes the largest area for n. On the K561IE11 that is wrong. PMOS
-  transistors are drawn wider, about twice on the CD4035A, which could decide it.
+  no complete gate, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+- **Gate or contact on other chips.** On the CD4035BK the wells are found, but gates are read as contacts and contacts as gates, so
+  that no gate is complete. A gate has a faint line at both ends, where source and drain stop, and a contact has not: 112 of 132
+  channels found that way on the CD4035A are transistors. So far this is only used for the wells (`segmentation/channels.py`).
+- **Finding the wells on other chips.** Works on both CD4035 photographs, not on the CD4000, MC14534 and CD4516.
+- **Photographs without black steps in the oxide** (K561IE11, MC14534). There is hardly any evidence for wells or gates yet.
 - **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
   dropped. This spoils four of seven test dies with a counter that has a reset.
 - **Speed with two photographs.** The analysis takes about eight minutes, most of it in repeated extraction of all places.

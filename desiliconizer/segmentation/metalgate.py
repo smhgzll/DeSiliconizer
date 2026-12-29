@@ -28,7 +28,7 @@ from .outlines import outline_evidence
 from .slits import SLIT_CAP, between_edges, n_or_p, tile_colours
 from .supply import body_evidence, find_supplies
 from .tiles import Runs, cut_islands, find_runs, make_tiles, outline_level
-from . import oxide, unaided, wells
+from . import channels, oxide, unaided, wells
 
 KNOTS = np.array([4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 45, 60, 90], float)
 EDGES = np.r_[0, (KNOTS[1:] + KNOTS[:-1]) / 2]
@@ -986,6 +986,38 @@ def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, bla
     return tiles, st, links, runs, thick, opened, shade
 
 
+def _facing_rows(f: Features, thick, tiles, black):
+    """Boxes that speak for or against a well because of how the channels are drawn there (segmentation/channels.py)."""
+    there = np.where(tiles > 0, thick[tiles], 0).astype(np.float32)
+    rows = channels.rows_of(channels.find_channels(f.lab[..., 0], f.metal, there, black))
+    return [(*box, wells.PAIR * sure) for *box, sure in channels.well_votes(rows)]
+
+
+CLEARLY_LESS = 0.9                                           # share of the contradictions that may remain when p and n are exchanged
+
+
+def _likely_types(f: Features, kind, tiles, thick, opened, rows):
+    """``kind`` with n and p exchanged on thin oxide, on thick oxide, on both or on neither: as it contradicts the wells least.
+
+    What the outlines tell is which regions are of opposite type. Which of both is p follows from what is known about wells
+    whatever the colours are: a well holds the narrower channels, and wide areas of the substrate go on to the edge of the die.
+    ``kind`` already rests on the widths of the transistors and on the open field, so it is only given up for a clear gain."""
+    free = (cv2.dilate(f.metal, np.ones((5, 5), np.uint8)) == 0).astype(np.float32)
+    thin = thick < 0
+    below = np.where((free > 0) & (tiles > 0) & (f.dist < 24), -thick[tiles], np.nan).astype(np.float32)
+    open_ = (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2)
+
+    def speaks_against(turn):
+        q = np.where(tiles > 0, np.where(thin, turn[0], turn[1])[tiles] * kind[tiles], 0).astype(np.float32) * free
+        return wells.contradiction(q, free, below, f.dist, votes=oxide.gate_votes(f.metal, opened, q, free), pairs=rows,
+                                   wide=wells.wide_areas(q, open_), alone=1.0)
+    turns = [(1, 1), (-1, 1), (1, -1), (-1, -1)]
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        against = list(pool.map(speaks_against, turns))
+    best = int(np.argmin(against))
+    return kind * np.where(thin, *turns[best if against[best] < CLEARLY_LESS * against[0] else 0])
+
+
 def _found_samples(f: Features, ridge, line_thr):
     """(samples, black level, n or p of every pixel) without a person (segmentation/unaided.py): surfaces first, then their
     oxide, then p and n. The last is read region by region, so the grain of a photograph does not matter; 0 where not known."""
@@ -996,10 +1028,12 @@ def _found_samples(f: Features, ridge, line_thr):
     runs = find_runs(tiles, f.metal)
     at = np.flatnonzero((runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= 16) & (runs.length >= 8))
     black = oxide.black_level(oxide.outline_darkness(light, runs, at), np.minimum(runs.length[at], 60))
-    tiles, st, _, runs, thick, _, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, (odd < KNOWN_COLOUR) & (f.ridge <= line_thr), black)
+    tiles, st, _, runs, thick, opened, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, (odd < KNOWN_COLOUR) & (f.ridge <= line_thr), black)
     seen = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr)
     lines = unaided.outlines(runs, lambda at: oxide.outline_darkness(light, runs, at), seen.colour)
-    kind = unaided.n_or_p_silicon(seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use)
+    kind = unaided.n_or_p_silicon(seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use, unaided.three_parts(runs, seen.colour, seen.count, thick, st))
+    if opened is not None:
+        kind = _likely_types(f, kind, tiles, thick, opened, _facing_rows(f, thick, tiles, black))
     return seen.samples(kind, thick, unaided.SAMPLES), black, np.where(np.abs(kind) > CLEAR_KIND, kind, 0).astype(np.float32)[tiles]
 
 
@@ -1060,8 +1094,9 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
         known.append((a, b, a + w, b + h, bool(WELL[fixed[t]])) if max(w, h) < 200 else (x - 4, y - 4, x + 4, y + 4, bool(WELL[fixed[t]])))
     skin = (*wells.surface(f.lab, f.metal), cv2.morphologyEx(f.lab[..., 0], cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
     wide = None if opened is None else wells.wide_areas(q, (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2))
+    rows = _facing_rows(f, thick, tiles, black) if opened is not None and kind is not None else ()          # given samples tell more
     inside, _ = wells.find_wells(q, free, on if opened is not None else wells.tint_beside(*skin[:3]), f.dist,
-                                 votes=oxide.gate_votes(f.metal, opened, q, free) if opened is not None else wells.end_votes(f.metal, q, free), known=known, wide=wide,
+                                 votes=oxide.gate_votes(f.metal, opened, q, free) if opened is not None else wells.end_votes(f.metal, q, free), known=known, wide=wide, pairs=rows,
                                  alone=1.0 if opened is not None else wells.ALONE)
     cls, trust = wells.classes_of(tiles, n, q, inside)
     # A large region has hundreds of neighbours, and the few that are read wrong must not outvote its own colour.

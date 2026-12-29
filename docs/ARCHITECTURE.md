@@ -138,10 +138,24 @@ Without samples (`segmentation/unaided.py`):
 1. Every photograph is brought to one lightness and one spread of colours first. The limit between black and faint lines is read from the photograph.
 2. Metal is what is brighter than the largest step of lightness, unless it is green or blue.
 3. Regions of like colour form groups. An outline on thick oxide mostly parts opposite types, a step from thick to thin oxide mostly has one type on both sides. The best split of the groups follows from that.
-4. Which side is p is a guess: the largest region is taken for the n substrate.
-5. On a grainy photograph the region counts more than the single pixel (`region_share`).
+4. On thin oxide a strip in three parts, two ends of one colour and a middle of another, is body, diffusion, body (`three_parts`).
+5. Steps 3 and 4 are repeated twelve times from different starts and averaged (`n_or_p_silicon`). On a pale photograph a single
+   start went astray about every second time.
+6. Which side is p: the largest region is taken for the n substrate, and the wider transistors for PMOS (`wider_side`), because
+   holes are slower than electrons. This choice is turned round only if the wells then contradict clearly less
+   (`metalgate._likely_types`, `wells.contradiction`).
+7. On a grainy photograph the region counts more than the single pixel (`region_share`).
 
-The odds in step 3 were counted on one chip, the CD4035A.
+The wells get one more kind of evidence then, which needs no colour at all (`segmentation/channels.py`). Beside a straight gate, dark
+lines go across at the same place on both sides: a black one where the opening of the oxide ends, a faint one where source and
+drain end. So a bar of metal can be read as field, body and channel. Of two rows of channels behind each other, the narrower
+one lies in a well and the wider one does not. Rows of about equal width, as on the UM66T, say nothing. With samples this is
+left out: the colours are the better evidence there.
+
+The odds in these steps were counted on one chip, the CD4035A.
+
+A result that cannot be right is marked as such (`pipeline.signs_of_misreading`): one type of transistor nearly missing, or
+hardly any metal over an opening of the oxide.
 
 ## Logic that is not plain CMOS
 

@@ -1,0 +1,223 @@
+"""Channels told by layout alone, and which of them are PMOS, on photographs that show the edges of the oxide as dark lines.
+
+A gate is a straight bar of metal. Beside it, on both sides and at the same places, lines go across:
+
+* a black one where the opening in the thick oxide starts and ends,
+* a faint one where source and drain start and end inside the opening, which are drawn less wide than the opening.
+
+So a bar can be read from one end to the other as a row of field, body and channel, without a look at any colour. What
+the colours cannot tell on every die, p from n, follows from the drawing as well: in static CMOS every signal drives an
+NMOS and a PMOS, drawn one behind the other along one bar, and holes are slower than electrons, so the PMOS is wider.
+On the CD4035A the wider one of such a pair lies outside the well in 106 cases, inside in 7. Chips with transistors of
+equal width (the UM66T) give no such pairs, and then nothing is said.
+
+Lengths are pixels at the scale of the technology profile.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import cv2
+import numpy as np
+from scipy import sparse
+
+from .wells import run_length
+
+FIELD, BODY, CHANNEL = 0, 1, 2
+MISSING = 5.0                         # cost of a change of surface where no line is seen
+UNEXPLAINED = 3.0, 1.2                # cost of a black and of a faint line where nothing changes
+OXIDE = 0.10                          # per px, for thin oxide read as field or thick oxide read as opening
+FAINT = 35.0                          # levels above the black lines up to which a line may be the end of source and drain
+
+
+class Bar(NamedTuple):
+    """A straight piece of metal. ``along`` is 1 if it runs along y, 0 along x; ``low`` and ``high`` are its edges at every place."""
+    along: int
+    start: int
+    low: np.ndarray
+    high: np.ndarray
+
+
+class Row(NamedTuple):
+    """Channels side by side that start and end together: from ``start`` to ``end`` along the bars, from ``low`` to ``high`` across."""
+    along: int
+    start: float
+    end: float
+    low: int
+    high: int
+    members: int
+    clear: float = 1.0                # share of them with a faint line at both ends
+
+    @property
+    def box(self):
+        q = int(self.low), int(self.start), int(self.high), int(self.end)
+        return q if self.along == 1 else (q[1], q[0], q[3], q[2])
+
+
+def _turned(image, along):
+    return image if along == 1 else np.swapaxes(image, 0, 1)
+
+
+def straight_bars(metal, *, width=(8, 46), longer=1.6, least=30, jump=6):
+    """All ``Bar`` of the metal, parted where an edge jumps: at a corner, or where another wire joins."""
+    out = []
+    for along in (1, 0):
+        m = np.ascontiguousarray(_turned(metal > 0, along)).astype(np.uint8)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        across, up = run_length(m, 1), run_length(m, 0)
+        v = ((across >= width[0]) & (across <= width[1]) & (up >= longer * across) & (up >= least)).astype(np.uint8)
+        v = cv2.morphologyEx(v, cv2.MORPH_CLOSE, np.ones((41, 1), np.uint8)) & m
+        v = cv2.morphologyEx(v, cv2.MORPH_OPEN, np.ones((least, 3), np.uint8))
+        n, piece, st, _ = cv2.connectedComponentsWithStats(v, connectivity=4)
+        for i in range(1, n):
+            x, y, w, h = (int(q) for q in st[i, :4])
+            on = piece[y:y + h, x:x + w] == i
+            low, high = x + on.argmax(1), x + w - 1 - on[:, ::-1].argmax(1)
+            cut = np.flatnonzero((np.abs(np.diff(low)) > jump) & (np.abs(np.diff(high)) > jump)) + 1
+            out += [Bar(along, y + a, low[a:b], high[a:b]) for a, b in zip(np.r_[0, cut], np.r_[cut, h]) if b - a >= least]
+    return out
+
+
+def beside(image, metal, bar, *, off=4, wide=8, least=5):
+    """Mean of ``image`` next to the bar for every place along it, (2, length): below and above; NaN where metal lies there."""
+    v, free = _turned(image, bar.along), _turned(metal == 0, bar.along)
+    at, step = np.arange(bar.start, bar.start + len(bar.low))[:, None], off + np.arange(wide)[None]
+    out = []
+    for x in (bar.low[:, None] - step, bar.high[:, None] + step):
+        ok = (x >= 0) & (x < v.shape[1])
+        x = np.clip(x, 0, v.shape[1] - 1)
+        f = free[at, x] & ok
+        n = f.sum(1)
+        out.append(np.where(n >= least, (v[at, x].astype(np.float32) * f).sum(1) / np.maximum(n, 1), np.nan))
+    return np.stack(out)
+
+
+def _dips(p, *, reach=9, near=4, deep=6):
+    """[(place, lightness)] of the narrow dark lines in a profile."""
+    s = np.convolve(np.pad(np.nan_to_num(p, nan=255.0), 1, mode="edge"), [0.25, 0.5, 0.25], "valid")
+    s[np.isnan(p)] = np.inf
+    out = []
+    for u in range(1, len(s) - 1):
+        if not np.isfinite(s[u]) or s[u] > s[max(u - near, 0):u + near + 1].min() or s[u - 1] == s[u]:
+            continue
+        a, b = (q[np.isfinite(q)] for q in (s[max(u - reach, 0):u], s[u + 1:u + reach + 1]))
+        if len(a) and len(b) and min(a.max(), b.max()) - s[u] >= deep:
+            out.append((u, float(s[u])))
+    return out
+
+
+def lines_across(light, metal, bar, *, tol=3):
+    """[(place along the bar, lightness, sides)] of the lines that go on below the bar: seen on both of its sides at one place.
+
+    One side is enough where metal hides the other."""
+    p = beside(light, metal, bar)
+    below, above = _dips(p[0]), _dips(p[1])
+    hidden = lambda q, u: np.isnan(q[max(u - tol, 0):u + tol + 1]).mean() > 0.5      # noqa: E731
+    out, used = [], set()
+    for u, v in below:
+        near = [j for j, (w, _) in enumerate(above) if abs(w - u) <= tol and j not in used]
+        if near:
+            j = min(near, key=lambda j: abs(above[j][0] - u))
+            used.add(j)
+            out.append(((u + above[j][0]) / 2, max(v, above[j][1]), 2))
+        elif hidden(p[1], u):
+            out.append((float(u), v, 1))
+    out += [(float(u), v, 1) for j, (u, v) in enumerate(above) if j not in used and hidden(p[0], u)]
+    return sorted(out)
+
+
+def read_bar(lines, thick, black):
+    """[(FIELD, BODY or CHANNEL, start, end)]: the cheapest reading of a bar.
+
+    ``thick`` is +1 where thick oxide lies beside the bar, -1 where it is thin, 0 where that is not known. Between field and
+    opening a black line is expected, between body and channel a faint one. One that is missing costs, and so does one
+    that is left unexplained: dirt draws lines as well, and glare hides some.
+    """
+    n = len(thick)
+    sure, over = np.zeros((2, n)), np.zeros(n)
+    for u, v, sides in lines:
+        i = int(round(u))
+        is_black = 1 / (1 + np.exp((v - black) / 2.5))
+        kind = np.array([is_black, (1 - is_black) / (1 + np.exp((v - black - FAINT) / 5))])
+        k = np.arange(max(i - 2, 0), min(i + 3, n))
+        sure[:, k] = np.maximum(sure[:, k], (1.0 if sides == 2 else 0.6) * kind[:, None] * (1 - 0.1 * np.abs(k - i)))
+        if i < n:
+            over[i] = (1.0 if sides == 2 else 0.5) * (kind @ UNEXPLAINED)
+    stay = np.stack([-OXIDE * thick, OXIDE * thick + 0.02, OXIDE * thick], 1)
+    step, soft = MISSING * (1 - sure[0]), MISSING * (1 - sure[1])
+    cost, back = np.zeros(3), np.zeros((n, 3), np.int8)
+    for i in range(n):
+        way = np.array([[over[i], step[i], step[i]], [step[i], over[i], soft[i]], [step[i], soft[i], over[i]]]) + cost[:, None]
+        back[i] = way.argmin(0)
+        cost = way.min(0) + stay[i]
+    state, s = np.zeros(n, np.int8), int(cost.argmin())
+    for i in range(n - 1, -1, -1):
+        state[i] = s
+        s = int(back[i][s])
+    cut = np.flatnonzero(np.diff(state)) + 1
+    return [(int(state[a]), int(a), int(b)) for a, b in zip(np.r_[0, cut], np.r_[cut, n])]
+
+
+def find_channels(light, metal, thick, black, *, least=16):
+    """[(bar, start, end, clear)] along all bars. ``thick``: +1, -1 or 0 for every pixel, see ``read_bar``.
+
+    ``clear`` if there is a faint line at both ends. An opening that a black line ends is a contact more often than a gate:
+    on the CD4035A 112 of the 132 clear ones are known transistors, and 78 of the 652 others."""
+    out = []
+    for bar in straight_bars(metal):
+        there = beside(thick, metal, bar)
+        n = (~np.isnan(there)).sum(0)
+        oxide = np.nan_to_num(there).sum(0) / np.maximum(n, 1)
+        q = [(FIELD, 0, 0), *read_bar(lines_across(light, metal, bar), oxide, black), (FIELD, 0, 0)]
+        out += [(bar, bar.start + a, bar.start + b, before[0] == after[0] == BODY) for before, (s, a, b), after in zip(q, q[1:], q[2:])
+                if s == CHANNEL and b - a >= least]
+    return out
+
+
+def rows_of(channels, *, tol=10, part=0.12, near=64):
+    """All ``Row``: neighbours at most ``near`` px apart whose ends lie in line."""
+    out = []
+    for along in (1, 0):
+        q = [(a, b, int(bar.low[(a + b) // 2 - bar.start]), int(bar.high[(a + b) // 2 - bar.start]) + 1, clear)
+             for bar, a, b, clear in channels if bar.along == along]
+        if not q:
+            continue
+        a, b, low, high, clear = np.array(q).T
+        slack = np.maximum(tol, part * np.minimum.outer(b - a, b - a))
+        one = ((np.abs(np.subtract.outer(a, a)) <= slack) & (np.abs(np.subtract.outer(b, b)) <= slack)
+               & (np.maximum.outer(low, low) - np.minimum.outer(high, high) <= near))
+        n, of = sparse.csgraph.connected_components(sparse.csr_matrix(one), directed=False)
+        for i in range(n):
+            k = of == i
+            out.append(Row(along, float(np.median(a[k])), float(np.median(b[k])), int(low[k].min()), int(high[k].max()), int(k.sum()), float(clear[k].mean())))
+    return out
+
+
+def facing(rows, *, far=220, share=0.5):
+    """[(row, row)]: the nearest row behind every row, if at least ``share`` of the shorter one lies behind the other."""
+    out = []
+    for a in rows:
+        behind = [b for b in rows if b.along == a.along and a.end - 4 <= b.start <= a.end + far
+                  and min(a.high, b.high) - max(a.low, b.low) >= share * min(a.high - a.low, b.high - b.low)]
+        if behind:
+            first = min(b.start for b in behind)
+            out.append((a, max((b for b in behind if b.start <= first + 6), key=lambda b: b.members)))
+    return out
+
+
+def well_votes(rows, *, ratio=(1.25, 1.75), contact=24, single=0.3, unclear=0.4):
+    """[(x0, y0, x1, y1, sureness)] from rows that face each other: above 0 where the narrower one lies in a well, below 0 for the wider one.
+
+    Nothing is said about two rows of about equal width, nor about one shorter than ``contact`` px, which is a contact more
+    often than a channel. On the CD4035A 6 of 7 votes for a well are right and 3 of 4 against one; a wide row of one channel
+    is a contact too often, so ``single`` ones count little. With ``clear`` channels 12 of 13 votes are right, with ``unclear``
+    ones 4 of 5.
+    """
+    out = []
+    for a, b in facing(rows):
+        wide, slim = (a, b) if a.end - a.start >= b.end - b.start else (b, a)
+        long, short = wide.end - wide.start, slim.end - slim.start
+        sure = float(np.clip((long / max(short, 1) - ratio[0]) / (ratio[1] - ratio[0]), 0, 1)) * (unclear + (1 - unclear) * min(a.clear, b.clear))
+        if sure > 0 and short >= contact:
+            out += [(*slim.box, sure), (*wide.box, -sure * (1.0 if wide.members > 1 else single))]
+    return out

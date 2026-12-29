@@ -297,27 +297,35 @@ numbers show what the method can do, not how it does on an unknown chip.
 
 | | 103 colour samples by hand | No samples |
 |---|---|---|
-| Transistors (NMOS / PMOS) | 97 / 110 | 81 / 123 |
-| Complete gates | 38 | 29 |
-| Nets without a driver | 26 | 27 |
-| Regions with the same type, p or n, as with samples | | 92 % |
+| Transistors (NMOS / PMOS) | 97 / 110 | 89 / 119 |
+| Transistors of the run with samples that are found | | 184 of 207 (174 in the version before) |
+| Complete gates | 38 | 31 (29 before) |
+| Nets without a driver | 26 | 25 |
+| Area with the same type, p or n, as with samples | | 98 % |
+| Area on the same side of the wells as with samples | | 96 % |
 
 In an earlier version of the run with samples, 179 of 184 transistors counted by eye in the four stages were found, and 7 were false. **The chip
 does not run in simulation**: the driver of its clock line, among others, is not found.
 
 **The same program on further photographs, without samples:**
 
-| Chip | Transistors (NMOS / PMOS) | Complete gates |
-|---|---|---|
-| CD4035BK, pale photograph | 58 / 219 | 0 |
-| CD4000 | 7 / 109 | 0 |
-| K561IE11 | 187 / 21, types swapped | 0 |
-| MC14534 | 292 / 168 | 0 |
-| V4001, 1 megapixel | 3 / 28 | 0 |
-| **CD4516, blind test** | **234 / 8** | **0** |
+| Chip | Transistors (NMOS / PMOS) | The version before | Complete gates |
+|---|---|---|---|
+| CD4035BK, pale photograph | 54 / 242 | 58 / 219 | 0 |
+| CD4000 | 2 / 200 | 7 / 109 | 0 |
+| K561IE11 | 0 / 127 | 187 / 21 | 0 |
+| MC14534 | 387 / 157 | 292 / 168 | 0 |
+| V4001, 1 megapixel | none | 3 / 28 | 0 |
+| **CD4516, blind test** | **88 / 2** | **234 / 8** | **0** |
 
-No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": not yet. A CMOS chip has about as many NMOS as PMOS transistors. Where
-one type is nearly missing, the wells were not found, and transistors in them were read as something else.
+No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": not yet.
+None of these results is usable, and the changes between the two versions are no progress. A CMOS chip has about as many NMOS as PMOS
+transistors; the program now says so itself where one type is nearly missing (`uneven_types`).
+
+**What fails differs from chip to chip.** On the CD4035BK it is not the wells. Compared with 66 rows of transistors marked by eye, all 34
+PMOS rows lie outside a well and 27 of the 32 NMOS rows inside (32 and 26 in the version before), and the type is right at 57 of 67 places
+(53 before). There gates are taken for contacts and the other way round, which ties signals and supply lines together. On the K561IE11 the
+colours show the glass on top of the chip more than the silicon: one surface is pink beside a wire and green further away.
 
 ## What the built-in checks prove
 

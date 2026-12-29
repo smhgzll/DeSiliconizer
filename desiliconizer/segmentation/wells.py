@@ -35,6 +35,8 @@ HIDDEN = 1.0             # the same below metal or where the colour is not clear
 WRONG = 6.0              # well edges where the colours forbid them
 VOTE = 12.0              # nats for the end of a gate or of a strap
 WIDE = 1.5                  # nats per cell of a wide area of one type
+PAIR = 40.0                 # nats for a row of channels whose place follows from the row that it faces (channels.py)
+EDGE_OF_DIE = 0.03          # share of the evidence that a well all along the edge of the die is worth
 OPEN_PX = 33
 RIM_PX = 28, 46          # rims up to the first width are sure; up to the second they may be strips of diffusion
 LOCAL_PX = 200           # over this distance colours drift
@@ -337,12 +339,27 @@ def wide_areas(q, thin, *, reach=25, sure=0.15):
     return out
 
 
-def find_wells(q, free, tint, dist, *, votes=(), known=(), wide=None, alone=ALONE, c=CELL):
+def find_wells(q, free, tint, dist, *, votes=(), known=(), pairs=(), wide=None, alone=ALONE, c=CELL):
     """(inside, evidence): a map of the wells in cells of ``c`` px, and what spoke for each cell.
 
     ``votes`` are those of ``end_votes`` or, with the sign of the colour that they speak about, of ``oxide.gate_votes``. ``known`` holds boxes (x0, y0, x1, y1, inside) given by hand.
     ``wide``: see ``wide_areas``. ``alone`` is the weight of a strip that lies alone in the other type; little where the gates are known, for field looks the same.
+    ``pairs`` holds boxes (x0, y0, x1, y1, nats): see channels.py.
     """
+    return _best_wells(q, free, tint, dist, votes, known, pairs, wide, alone, c)[:2]
+
+
+def contradiction(q, free, tint, dist, *, votes=(), pairs=(), wide=None, alone=ALONE, c=CELL):
+    """What share of the evidence speaks against the best map of wells for this reading of p and n: the lower, the more likely the reading.
+
+    The substrate reaches the edge of every die, so a cell at the edge that lies in a well speaks against it as well."""
+    inside, e, cost = _best_wells(q, free, tint, dist, votes, (), pairs, wide, alone, c)
+    edge = np.r_[inside[0], inside[-1], inside[:, 0], inside[:, -1]].mean()
+    return cost / max(np.abs(e).sum(), 1e-9) + EDGE_OF_DIE * edge
+
+
+def _best_wells(q, free, tint, dist, votes, known, pairs, wide, alone, c):
+    """(inside, evidence, cost of what contradicts the map)"""
     share = _cells(free > 0, c)
     v = _cells(np.where(free > 0, q, 0), c) / np.maximum(share, 1e-6)
     side = np.where((share > 0.3) & (np.abs(v) > 0.15), np.sign(v), 0)               # +1 n, -1 p, 0 not to be told
@@ -357,6 +374,9 @@ def find_wells(q, free, tint, dist, *, votes=(), known=(), wide=None, alone=ALON
         e[y0 // c:y1 // c + 1, x0 // c:x1 // c + 1] = alone * v * min(1.0, pieces / 3)
     if wide is not None:
         e += WIDE * _cells(wide, c) / np.maximum(share, 0.2)
+    for x0, y0, x1, y1, v in pairs:
+        k = slice(y0 // c, max(y1 // c, y0 // c + 1)), slice(x0 // c, max(x1 // c, x0 // c + 1))
+        e[k] += v / max(e[k].size, 1)
     for x, y, inside, *colour in votes:
         k = slice(max(y // c - 1, 0), y // c + 2), slice(max(x // c - 1, 0), x // c + 2)
         here = side[k] == (colour[0] if colour else -1 if inside else 1)             # the cells of that colour around the end
@@ -370,9 +390,10 @@ def find_wells(q, free, tint, dist, *, votes=(), known=(), wide=None, alone=ALON
     into = np.where(told, np.where((s > 0) & (t < 0), EDGE, WRONG), HIDDEN)          # a outside, b inside
     out = np.where(told, np.where((s < 0) & (t > 0), EDGE, WRONG), HIDDEN)
     e = e.ravel()
-    inside = fusion._min_cut(e.size, np.maximum(-e, 0), np.maximum(e, 0), a, b, into, out).reshape(n.shape)
-    e = e.reshape(n.shape)
-    return drop_empty(np.asarray(inside, bool), side, (np.abs(e) >= 50) | (_cells(dist >= OPEN_PX, c) > 0.5)), e
+    inside = np.asarray(fusion._min_cut(e.size, np.maximum(-e, 0), np.maximum(e, 0), a, b, into, out), bool)
+    cost = np.abs(e[(e > 0) != inside]).sum() + into[~inside[a] & inside[b]].sum() + out[inside[a] & ~inside[b]].sum()
+    inside, e = inside.reshape(n.shape), e.reshape(n.shape)
+    return drop_empty(inside, side, (np.abs(e) >= 50) | (_cells(dist >= OPEN_PX, c) > 0.5)), e, float(cost)
 
 
 def drop_empty(inside, side, keep, *, most=1000, few=0.2):
