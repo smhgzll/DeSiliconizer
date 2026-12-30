@@ -8,7 +8,7 @@ polysilicon or several metal layers need a new extractor, see [Architecture](ARC
 
 Being supported does not mean that the result is good. Only the UM66T has been read completely so far. On an RCA CD4035A
 the program finds about 210 transistors and 37 gates, but the chip does not run in simulation yet. On nine other chips of the
-same technology it finds eight complete gates at most, and on five of them none, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+same technology it finds 18 complete gates at most, and on four of them none, see [Benchmarks](BENCHMARKS.md#other-real-chips).
 
 ## 1. Prepare the photograph
 

@@ -136,19 +136,26 @@ minimum cut over what speaks for a well: the ends of gates show the type of the 
 
 Without samples (`segmentation/unaided.py`):
 
-1. Every photograph is brought to one lightness and one spread of colours first. The limit between black and faint lines is read from the photograph.
-   Where the lines agree better with the colours at another level, that level is taken (`oxide.learned_level`).
+1. Every photograph is brought to one lightness and one spread of colours first. It is not brightened before that, which would cut off what is
+   brighter than white. The limit between black and faint lines is read from the photograph. Where the lines agree better with the colours at
+   another level, that level is taken, or the middle of the levels around it that do about as well (`oxide.learned_level`).
 2. Metal is what is brighter than the largest step of lightness, unless it is green or blue.
-3. On thin oxide a strip in three parts, two ends of one colour and a middle of another, is body, diffusion, body (`three_parts`).
-4. A small model tells p from n silicon (`segmentation/line_model.py`). It learns two things in turns, from this photograph alone: the type of every region, from its
+3. Metal throws a shadow of its own, so the edge of an opening looks different beside it. How it looks there is chosen among ten ways to judge
+   the lines (`metalgate._shadow_of_metal`): five levels for the darkest point and five for the mean of the way from the metal to the region. The
+   check is how the metal was drawn. Metal as wide as a gate over a stretch five times that long is drawn for gates only
+   (`oxide.drawn_as_gates`), so it has to lie over thin oxide, while widths between those of contacts and gates have to stay rare.
+4. What faces such metal without a black line in between is thin oxide as well. This frees strips whose colour was taken for thick oxide. With samples
+   given by hand this step and the one before are left out: the colours say more there.
+5. On thin oxide a strip in three parts, two ends of one colour and a middle of another, is body, diffusion, body (`three_parts`).
+6. A small model tells p from n silicon (`segmentation/line_model.py`). It learns two things in turns, from this photograph alone: the type of every region, from its
    lines, strips and colour; and what a line means, from the types. A line is described by its darkness and by the colours right beside it.
    A logistic regression gives the odds that both sides are of one type, separately for thick oxide, thin oxide and the steps between them.
-5. Where that ends depends on the start. So it starts 72 times and keeps the reading that explains most beyond chance; one type for the whole die would
-   agree with everything and explains nothing. The result is the mean over three ways to group the colours.
-6. Which side is p: the largest region is the open field, which is n substrate, and the wider transistors are PMOS (`wider_side`), because
-   holes are slower than electrons. This choice is turned round only if the wells then contradict clearly less
-   (`metalgate._likely_types`, `wells.contradiction`).
-7. On a grainy photograph the region counts more than the single pixel (`region_share`).
+7. Where that ends depends on the start. So it starts 72 times and keeps up to ten readings that differ and explain much beyond chance; one type for
+   the whole die would agree with everything and explains nothing. Each is kept with n and p exchanged as well, on thin oxide, on thick, and on both.
+8. What is known of any CMOS circuit decides between them (`metalgate._likely_types`). The wells are searched for under every reading. Then gates on
+   one wire should be of both types, NMOS in wells and PMOS outside, and the wider transistor of such a pair the PMOS, because holes are slower
+   than electrons (`wells.pairs_on_wires`). The edge of the die is substrate (`wells.rim_in_wells`).
+9. On a grainy photograph the region counts more than the single pixel (`region_share`).
 
 The wells get one more kind of evidence then, which needs no colour at all (`segmentation/channels.py`). Beside a straight gate, dark
 lines go across at the same place on both sides: a black one where the opening of the oxide ends, a faint one where source and
@@ -178,9 +185,13 @@ What these correct is read once more, and then a second time for the neighbours.
 no diffusion either.
 
 When nets are joined, the supplies are found by what they feed (`connect._feeders`): sources of one type on many gate wires, and
-then the partner that feeds the other type on the same gate wires. An area that touches both supplies and more wires is no strip but a well
-read as one, and none of its contacts counts. A wire with four gates or more is cut from a supply at its weakest link. These rules work
-only on chips read by their oxide, so the UM66T is not touched by them.
+then the partner that feeds the other type on the same gate wires. Transistors that a known supply seems to work as a gate are misread
+places and do not count, so the search goes on until it finds no more lines. An area that touches both supplies and more wires is no strip but a well
+read as one, and none of its contacts counts. A wire with four gates or more is cut from a supply at its weakest link.
+
+Once the nets are settled, bars of metal that lead nowhere are looked at (`connect._lone_bars`). A bar that meets diffusion of one kind only, works no gate and
+goes to no other metal ties a source to the body. In a stack of transistors the strip between two gates may bear one too, so the partner on the
+same gate wire has to pull the same output to the other supply. These ties are marked `inferred`. All these rules work only on chips read by their oxide, so the UM66T is not touched by them.
 
 A result that cannot be right is marked as such (`pipeline.signs_of_misreading`): one type of transistor nearly missing, or
 hardly any metal over an opening of the oxide.

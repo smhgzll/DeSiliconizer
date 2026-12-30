@@ -383,7 +383,6 @@ FAINT = 85                  # lightness; the lines around diffusions and wells a
 REGION = 0.7                # the most that a region has to say about its pixels on a die without samples, see region_share
 CLEAR_KIND = 0.5            # how clearly a region has to be p or n to be read as a whole
 CLEAR_OXIDE, CLEAR_COLOUR = 0.5, 0.2      # how well the oxide of a region, or of a sample, has to be known to read colours by it
-THIN_OXIDE = 0.2            # from here on a region counts as lying below thin oxide, where only diffusion is
 KNOWN_COLOUR = 2.5          # standard deviations from the nearest colour sample
 LINK_PX = 2                 # narrowest passage that counts; on test dies regions joined by one were always of one class
 WIRE_PX = 8                 # thinnest wire
@@ -960,44 +959,102 @@ def strip_pairs(runs, st, *, off=6, wide=(14, 90), metal=(6, 60), least=8):
     return q[:, 0], q[:, 1]
 
 
-def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, black=oxide.BLACK):
-    """(tiles, stats, links, runs, thick, opened, shade): the regions of a die whose surfaces samples tell apart, and the oxide on them.
+def _over_oxide(f: Features, thick, tiles, rim, shadow, part=(slice(None), slice(None))):
+    opened, thinner = oxide.around_metal(f.lab[..., 0][part], thick, tiles[part], f.metal[part], black=shadow.level, mean=shadow.mean)
+    opened = oxide.between_openings(opened, thinner, f.metal[part])
+    return oxide.open_beside(opened, f.lab[..., 0][part], f.metal[part], rim[part], black=oxide.BLACK if shadow.mean else shadow.level)
+
+
+def _with_gates(f: Features, thickness, tiles, rim, shadow, part=(slice(None), slice(None))):
+    """(thick, opened, gates, widths): the oxide read twice, the second time knowing which metal is drawn as gates only are."""
+    thick = thickness(shadow, None)[1]
+    opened = _over_oxide(f, thick, tiles, rim, shadow, part)
+    drawn = wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal[part]))
+    if drawn is None:
+        return thick, opened, None, None
+    gates = oxide.drawn_as_gates(f.metal, drawn)
+    thick = thickness(shadow, gates)[1]
+    opened = _over_oxide(f, thick, tiles, rim, shadow, part)
+    return thick, opened, gates, channels.widths_over_thin_oxide(opened, f.metal[part])
+
+
+SHADOWS = tuple(oxide.Shadow(level, mean) for mean, levels in ((False, (38, 44, 50, 56, 62)), (True, (74, 80, 86, 92, 98))) for level in levels)
+
+
+def _shadow_of_metal(f: Features, thickness, tiles, rim, *, most=2400, clear=0.2):
+    """What the edge of an opening looks like where it runs beside metal; ``oxide.Shadow()`` if nothing makes sense of the photograph.
+
+    Gates and contacts are what lies over thin oxide, drawn with two widths and next to nothing between them. The widest metal of
+    that kind is drawn for gates only, so all of it has to lie over thin oxide. Of the ways to read the lines the one is taken with
+    which most of it does, while the widths between are still rare (``clear``). The middle of the die, ``most`` px wide, is enough."""
+    part = tuple(slice(max(0, (n - most) // 2), (n + most) // 2) for n in f.shape[:2])
+
+    def told(shadow):
+        _, opened, gates, widths = _with_gates(f, thickness, tiles, rim, shadow, part)
+        best = wells.two_widths(widths) if gates is not None else None
+        on = gates[part] & (f.metal[part] > 0) if best else None
+        return (best[0] <= clear, float((opened[on] < -0.25).mean())) if best and best[0] <= wells.RARE_WIDTH and on.any() else (False, 0.0)
+    with ThreadPoolExecutor(min(5, os.cpu_count() or 1)) as pool:
+        found = list(pool.map(told, SHADOWS))
+    f.levels = {tuple(k): v for k, v in zip(SHADOWS, found)}
+    return SHADOWS[found.index(max(found))] if max(found)[1] else oxide.Shadow()
+
+
+def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, black=oxide.BLACK, shadow=oxide.Shadow(), by_gates=True):
+    """(tiles, stats, links, runs, thick, opened, shade, shadow): the regions of a die whose surfaces samples tell apart, and the oxide on them.
 
     ``black``: the edges of openings are darker than this, other outlines lighter; None if the photograph does not show the
-    difference. Then ``thick`` is +1 everywhere and ``opened`` is None."""
+    difference. Then ``thick`` is +1 everywhere and ``opened`` is None. ``shadow``: the same beside metal, None to search for it.
+    ``by_gates``: metal drawn as only gates are speaks for thin oxide as well (``_with_gates``)."""
     light = f.lab[..., 0]
     tiles, st, links = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=light, clear=clear)
     runs = find_runs(tiles, f.metal)
     if black is None:
-        return tiles, st, links, runs, np.ones(len(st)), None, np.ones(len(seeds))
+        return tiles, st, links, runs, np.ones(len(st)), None, np.ones(len(seeds)), None
     samples = colour_samples(f.lab, f.dist, f.metal, seeds)
-    shade, _ = oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black)
+
+    def lines_beside(mean):
+        return oxide.beside_darkness(light, f.metal, runs, oxide.over_metal(runs), mean=mean)
+
+    def thickness(shadow, gates=None, beside=None):
+        if shadow is None:
+            return oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black, by_metal=None)
+        return oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black, by_metal=shadow.level,
+                               beside=beside[shadow.mean] if beside else lines_beside(shadow.mean), gates=gates)
+    shade, _ = thickness(shadow)
     rim = oxide.rims(light, f.metal, tiles, shade[which] < 0, black=black + 6)
     if rim.any():
         tiles, st, links = oxide.with_rims(tiles, st, links, rim)
         runs = find_runs(tiles, f.metal)
-    _, thick = oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black)
+    _, thick = thickness(shadow)
     n = len(st)
     colour = np.bincount(tiles.ravel(), q.ravel(), n) / np.maximum(1, np.bincount(tiles.ravel(), minlength=n))
     tiles, st, links, joined = oxide.without_faint_lines(tiles, st, links, f.ridge, find_runs(tiles, f.metal, max_gap=10, min_len=3), thick, colour)
     if joined:
         runs = find_runs(tiles, f.metal)
-    _, thick = oxide.thickness(light, f.metal, tiles, st, runs, which, clear, samples, black=black)
-    for last in (False, True):
-        opened, thinner = oxide.around_metal(light, thick, tiles, f.metal, black=black)
-        opened = oxide.open_beside(oxide.between_openings(opened, thinner, f.metal), light, f.metal, rim, black=black)
-        if not last:                                         # what lies beside an opened stretch without a step is thin as well
-            thick = oxide.thin_beside(light, thick, tiles, f.metal, oxide.bridged(opened, f.metal), black=black)
-    return tiles, st, links, runs, thick, opened, shade
+    beside = {mean: lines_beside(mean) for mean in ((False, True) if shadow is None else (shadow.mean,))}
+    if shadow is None:
+        shadow = _shadow_of_metal(f, lambda *how: thickness(*how, beside), tiles, rim)
+    if by_gates:
+        thick, opened, *_ = _with_gates(f, lambda *how: thickness(*how, beside), tiles, rim, shadow)
+    else:
+        thick = thickness(shadow, None, beside)[1]
+        opened = _over_oxide(f, thick, tiles, rim, shadow)
+    # What lies beside an opened stretch without a step is thin as well.
+    thick = oxide.thin_beside(light, thick, tiles, f.metal, oxide.bridged(opened, f.metal), black=shadow.level, mean=shadow.mean)
+    return tiles, st, links, runs, thick, _over_oxide(f, thick, tiles, rim, shadow), shade, shadow
 
 
 def _facing_rows(f: Features, thick, tiles, black):
     """Boxes that speak for or against a well because of how the channels are drawn there (segmentation/channels.py)."""
     there = np.where(tiles > 0, thick[tiles], 0).astype(np.float32)
-    rows = channels.rows_of(channels.find_channels(f.lab[..., 0], f.metal, there, black))
+    if getattr(f, "bars", None) is None:                     # the same for every reading of the regions
+        f.bars = channels.bars_with_lines(f.lab[..., 0], f.metal)
+    rows = channels.rows_of(channels.find_channels(f.lab[..., 0], f.metal, there, black, bars=f.bars))
     return [(*box, wells.PAIR * sure) for *box, sure in channels.well_votes(rows)]
 
 
+MOSTLY_WIRE = 0.6                                            # share of the metal over thin oxide beyond which the lines were misread
 KNOWN_PART = 0.5                                             # trust in the class of a region beside a gate when its colour says otherwise
 
 
@@ -1017,33 +1074,42 @@ def _as_diffusion(cls, trust, regions):
     return cls, trust
 
 
-CLEARLY_LESS = 0.9                                           # share of the contradictions that may remain when p and n are exchanged
+PER_NAT = 1 / 50                                             # lines and colours are many and hang together: 50 nats of them count as one
+RIM_OF_DIE = 10.0                                            # nats against a reading with all of the die's edge in wells
 
 
-def _likely_types(f: Features, kind, tiles, thick, opened, rows):
-    """``kind`` with n and p exchanged on thin oxide, on thick oxide, on both or on neither: as it contradicts the wells least.
+def _oxide_near_metal(f: Features, tiles, thick, free, *, reach=24, worth=0.5):
+    """What the oxide on a pixel makes of its type: 1 on thin (n lies in a well, p does not) to -``worth`` on thick, the other way round.
 
-    What the outlines tell is which regions are of opposite type. Which of both is p follows from what is known about wells
-    whatever the colours are: a well holds the narrower channels, and wide areas of the substrate go on to the edge of the die.
-    ``kind`` already rests on the widths of the transistors and on the open field, so it is only given up for a clear gain."""
+    On thick oxide p silicon is a well and n silicon is substrate, but the colours there are less sure. NaN away from metal."""
+    v = np.where((free > 0) & (tiles > 0) & (f.dist < reach), -thick[tiles], np.nan)
+    return np.where(v < 0, worth * v, v).astype(np.float32)
+
+
+def _likely_types(f: Features, readings, tiles, thick, opened, rows):
+    """The one of ``readings`` [(what it explains, n or p of every region)] that makes a CMOS circuit.
+
+    Outlines and colours tell which regions are of opposite type, and several readings often explain them about as well. What
+    is known of any CMOS circuit whatever its colours decides between them: gates on one wire are of both types, NMOS in
+    wells and PMOS outside, and there is substrate around the circuit. The wells are searched for under every reading."""
     free = (cv2.dilate(f.metal, np.ones((5, 5), np.uint8)) == 0).astype(np.float32)
-    thin = thick < 0
-    below = np.where((free > 0) & (tiles > 0) & (f.dist < 24), -thick[tiles], np.nan).astype(np.float32)
+    below = _oxide_near_metal(f, tiles, thick, free)
     open_ = (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2)
+    gates = channels.gates_on_wires(opened, f.metal, wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal)))
 
-    def speaks_against(turn):
-        q = np.where(tiles > 0, np.where(thin, turn[0], turn[1])[tiles] * kind[tiles], 0).astype(np.float32) * free
-        return wells.contradiction(q, free, below, f.dist, votes=oxide.gate_votes(f.metal, opened, q, free), pairs=rows,
-                                   wide=wells.wide_areas(q, open_), alone=1.0)
-    turns = [(1, 1), (-1, 1), (1, -1), (-1, -1)]
-    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
-        against = list(pool.map(speaks_against, turns))
-    best = int(np.argmin(against))
-    return kind * np.where(thin, *turns[best if against[best] < CLEARLY_LESS * against[0] else 0])
+    def speaks_for(reading):
+        explains, kind = reading
+        q = np.where(tiles > 0, kind[tiles], 0).astype(np.float32) * free
+        inside = wells.find_wells(q, free, below, f.dist, votes=oxide.gate_votes(f.metal, opened, q, free), pairs=rows,
+                                  wide=wells.wide_areas(q, open_), alone=1.0)[0]
+        return PER_NAT * explains + wells.pairs_on_wires(gates, inside) - RIM_OF_DIE * wells.rim_in_wells(inside)
+    with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+        score = list(pool.map(speaks_for, readings))
+    return readings[int(np.argmax(score))][1]
 
 
 def _found_samples(f: Features, ridge, line_thr):
-    """(samples, black level, n or p of every pixel) without a person (segmentation/unaided.py): surfaces first, then their
+    """(samples, black level, that beside metal, n or p of every pixel) without a person (segmentation/unaided.py): surfaces first, then their
     oxide, then p and n. The last is read region by region, so the grain of a photograph does not matter; 0 where not known."""
     light = f.lab[..., 0]
     tiles, st, _ = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=light)
@@ -1053,15 +1119,21 @@ def _found_samples(f: Features, ridge, line_thr):
     at = np.flatnonzero((runs.a != runs.b) & (runs.metal == 0) & (runs.e - runs.s <= 16) & (runs.length >= 8))
     black = oxide.black_level(oxide.outline_darkness(light, runs, at), np.minimum(runs.length[at], 60))
     clear = (odd < KNOWN_COLOUR) & (f.ridge <= line_thr)
+    levels = [black]
     if black is not None:
-        black = oxide.learned_level(light, tiles, st, runs, which, clear, colour_samples(f.lab, f.dist, f.metal, boxes), black)
-    tiles, st, _, runs, thick, opened, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, clear, black)
+        levels.insert(0, oxide.learned_level(light, tiles, st, runs, which, clear, colour_samples(f.lab, f.dist, f.metal, boxes), black))
+    for black in dict.fromkeys(levels):
+        tiles, st, _, runs, thick, opened, _, shadow = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, clear, black, None)
+        if opened is None or (opened[f.metal > 0] < -0.25).mean() < MOSTLY_WIRE:
+            break
     seen = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr)
     lines = unaided.outlines(runs, lambda at: oxide.outline_darkness(light, runs, at), seen.colour, f.lab, tiles)
-    kind = unaided.n_or_p_silicon(seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use, unaided.three_parts(runs, seen.colour, seen.count, thick, st))
-    if opened is not None:
-        kind = _likely_types(f, kind, tiles, thick, opened, _facing_rows(f, thick, tiles, black))
-    return seen.samples(kind, thick, unaided.SAMPLES), black, np.where(np.abs(kind) > CLEAR_KIND, kind, 0).astype(np.float32)[tiles]
+    given = seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use, unaided.three_parts(runs, seen.colour, seen.count, thick, st)
+    if opened is None:
+        kind = unaided.n_or_p_silicon(*given)
+    else:
+        kind = _likely_types(f, unaided.likely_readings(*given), tiles, thick, opened, _facing_rows(f, thick, tiles, black))
+    return seen.samples(kind, thick, unaided.SAMPLES), black, shadow, np.where(np.abs(kind) > CLEAR_KIND, kind, 0).astype(np.float32)[tiles]
 
 
 def region_share(q, kind, *, clean=0.85, grainy=0.70):
@@ -1084,9 +1156,9 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
     ridge = np.full(f.shape, 255, np.uint8)
     ridge[y0:y1, x0:x1] = f.ridge[y0:y1, x0:x1]
     line_thr = line_thr or outline_level(f.ridge[y0:y1, x0:x1], f.dist[y0:y1, x0:x1])
-    black, kind = oxide.BLACK, None
+    black, shadow, kind = oxide.BLACK, oxide.Shadow(), None
     if learned and not seeds:
-        seeds, black, kind = _found_samples(f, ridge, line_thr)
+        seeds, black, shadow, kind = _found_samples(f, ridge, line_thr)
     if learned:
         q, on, odd, which = told_by_samples(f.lab, f.dist, f.metal, seeds)
         free = (cv2.dilate(f.metal, np.ones((5, 5), np.uint8)) == 0).astype(np.float32)
@@ -1104,7 +1176,7 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
         tiles, st, links = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=f.lab[..., 0])
         runs, opened = find_runs(tiles, f.metal), None
     else:
-        tiles, st, links, runs, thick, opened, shade = _regions_and_oxide(f, ridge, line_thr, seeds, q, which, clear, black)
+        tiles, st, links, runs, thick, opened, shade, _ = _regions_and_oxide(f, ridge, line_thr, seeds, q, which, clear, black, shadow, kind is not None)
         for on_it, like in ((thick < -CLEAR_OXIDE, shade < CLEAR_COLOUR), (thick > CLEAR_OXIDE, shade > -CLEAR_COLOUR)):
             told = told_by_samples(f.lab, f.dist, f.metal, seeds, only=like)[0] if like.any() else q      # one oxide, fewer colours to mistake
             if kind is not None:
@@ -1121,7 +1193,7 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
         known.append((a, b, a + w, b + h, bool(WELL[fixed[t]])) if max(w, h) < 200 else (x - 4, y - 4, x + 4, y + 4, bool(WELL[fixed[t]])))
     skin = (*wells.surface(f.lab, f.metal), cv2.morphologyEx(f.lab[..., 0], cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
     if opened is not None and kind is not None:              # samples that were found tell p from n only; the oxide tells the rest
-        on = np.where((tiles > 0) & (thick[tiles] < -THIN_OXIDE), 1.0, 0.0).astype(np.float32)
+        on = _oxide_near_metal(f, tiles, thick, free)
     wide = None if opened is None else wells.wide_areas(q, (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2))
     rows = _facing_rows(f, thick, tiles, black) if opened is not None and kind is not None else ()          # given samples tell more
     inside, _ = wells.find_wells(q, free, on if opened is not None else wells.tint_beside(*skin[:3]), f.dist,

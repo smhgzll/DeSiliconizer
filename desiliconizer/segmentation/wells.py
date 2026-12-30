@@ -36,8 +36,8 @@ WRONG = 6.0              # well edges where the colours forbid them
 VOTE = 12.0              # nats for the end of a gate or of a strap
 WIDE = 1.5                  # nats per cell of a wide area of one type
 PAIR = 40.0                 # nats for a row of channels whose place follows from the row that it faces (channels.py)
-EDGE_OF_DIE = 0.03          # share of the evidence that a well all along the edge of the die is worth
 OPEN_PX = 33
+RARE_WIDTH = 0.35          # a width this rare, against the lower of the peaks on both sides, parts wires from gates
 RIM_PX = 28, 46          # rims up to the first width are sure; up to the second they may be strips of diffusion
 LOCAL_PX = 200           # over this distance colours drift
 
@@ -258,28 +258,29 @@ def strips(q, free, *, sure=0.2, wide=(18, 90), tall=6, tol=9, hidden=58, least=
     return out
 
 
-def gate_widths(widths, *, lo=8, hi=60, most=0.35, few=100, share=0.12):
-    """(least, most) width of the metal above a channel, if the chip was drawn with two clearly different widths; else None.
-
-    ``widths`` are those of the metal between two diffusions of one type: wires over one strip, and gates. A process has
-    a least width for either, and both are used nearly everywhere. The width between two peaks that is the rarest, compared
-    with the lower of the two, parts them; it has to be rare indeed, ``most`` of that peak. Metal much wider than a gate, such as a supply line, is left undecided.
-    """
+def two_widths(widths, *, lo=8, hi=60, few=100, share=0.12):
+    """(how rare, width) of the rarest width between two peaks, compared with the lower of the two; None if there are no two peaks."""
     v = np.asarray([q for q in widths if lo <= q < hi])
     if len(v) < few:
         return None
     n = np.convolve(np.bincount(np.round(v).astype(int), minlength=hi + 1).astype(float), (0.25, 0.5, 0.25), "same")
     best = None
     for k in range(lo + 2, hi - 4):
-        a, b = n[lo:k].max(), n[k + 1:].max()
-        rare = n[k] / max(min(a, b), 1e-9)
-        if rare <= most and (v > k).mean() >= share and (v < k).mean() >= share and (best is None or rare < best[0]):
-            best = (rare, k)
-    if best is None:
-        return None
-    k = best[1]
-    top = k + 1 + int(n[k + 1:].argmax())
-    return k, int(round(1.5 * top))
+        rare = n[k] / max(min(n[lo:k].max(), n[k + 1:].max()), 1e-9)
+        if (v > k).mean() >= share and (v < k).mean() >= share and (best is None or rare < best[0]):
+            best = float(rare), k, k + 1 + int(n[k + 1:].argmax())
+    return best
+
+
+def gate_widths(widths, *, most=RARE_WIDTH):
+    """(least, most) width of the metal above a channel, if the chip was drawn with two clearly different widths; else None.
+
+    ``widths`` are those of the metal between two diffusions of one type: wires over one strip, and gates. A process has
+    a least width for either, and both are used nearly everywhere. The width between two peaks that is the rarest, compared
+    with the lower of the two, parts them; it has to be rare indeed, ``most`` of that peak. Metal much wider than a gate, such as a supply line, is left undecided.
+    """
+    best = two_widths(widths)
+    return (best[1], int(round(1.5 * best[2]))) if best and best[0] <= most else None
 
 
 def end_votes(metal, q, free, *, deep=(8, 14, 20, 26), reach=16, slack=7, longest=320, least=60):
@@ -347,20 +348,6 @@ def find_wells(q, free, tint, dist, *, votes=(), known=(), pairs=(), wide=None, 
     ``wide``: see ``wide_areas``. ``alone`` is the weight of a strip that lies alone in the other type; little where the gates are known, for field looks the same.
     ``pairs`` holds boxes (x0, y0, x1, y1, nats): see channels.py.
     """
-    return _best_wells(q, free, tint, dist, votes, known, pairs, wide, alone, c)[:2]
-
-
-def contradiction(q, free, tint, dist, *, votes=(), pairs=(), wide=None, alone=ALONE, c=CELL):
-    """What share of the evidence speaks against the best map of wells for this reading of p and n: the lower, the more likely the reading.
-
-    The substrate reaches the edge of every die, so a cell at the edge that lies in a well speaks against it as well."""
-    inside, e, cost = _best_wells(q, free, tint, dist, votes, (), pairs, wide, alone, c)
-    edge = np.r_[inside[0], inside[-1], inside[:, 0], inside[:, -1]].mean()
-    return cost / max(np.abs(e).sum(), 1e-9) + EDGE_OF_DIE * edge
-
-
-def _best_wells(q, free, tint, dist, votes, known, pairs, wide, alone, c):
-    """(inside, evidence, cost of what contradicts the map)"""
     share = _cells(free > 0, c)
     v = _cells(np.where(free > 0, q, 0), c) / np.maximum(share, 1e-6)
     side = np.where((share > 0.3) & (np.abs(v) > 0.15), np.sign(v), 0)               # +1 n, -1 p, 0 not to be told
@@ -392,9 +379,38 @@ def _best_wells(q, free, tint, dist, votes, known, pairs, wide, alone, c):
     out = np.where(told, np.where((s < 0) & (t > 0), EDGE, WRONG), HIDDEN)
     e = e.ravel()
     inside = np.asarray(fusion._min_cut(e.size, np.maximum(-e, 0), np.maximum(e, 0), a, b, into, out), bool)
-    cost = np.abs(e[(e > 0) != inside]).sum() + into[~inside[a] & inside[b]].sum() + out[inside[a] & ~inside[b]].sum()
     inside, e = inside.reshape(n.shape), e.reshape(n.shape)
-    return drop_empty(inside, side, (np.abs(e) >= 50) | (_cells(dist >= OPEN_PX, c) > 0.5)), e, float(cost)
+    return drop_empty(inside, side, (np.abs(e) >= 50) | (_cells(dist >= OPEN_PX, c) > 0.5)), e
+
+
+def pairs_on_wires(gates, inside, *, true=0.85, wider=0.75, clearly=1.2, few=2, many=12, c=CELL):
+    """How much better than chance the well map ``inside`` makes pairs of the gates on every wire, in nats.
+
+    In CMOS a wire that drives gates drives an NMOS transistor for every PMOS one, and only NMOS lie in wells. And holes move
+    more slowly than electrons, so of such a pair the PMOS transistor is drawn wider, or both alike (UM66T), which then says
+    nothing: only gates that differ by ``clearly`` times count. ``gates``: array of (wire, x, y, length); the length of a
+    gate is the width of its transistor. ``true`` and ``wider``: share of the wires where the one and the other shows; a
+    gate that was missed or a contact taken for one spoils it. Wires with ``many`` gates would have both types by chance."""
+    if not len(gates):
+        return 0.0
+    v = inside[np.minimum(gates[:, 2] // c, inside.shape[0] - 1), np.minimum(gates[:, 1] // c, inside.shape[1] - 1)].astype(bool)
+    p, out = v.mean(), 0.0
+    order = np.argsort(gates[:, 0], kind="stable")
+    for own in np.split(order, np.flatnonzero(np.diff(gates[order, 0])) + 1):
+        n, k = len(own), int(v[own].sum())
+        if not few <= n <= many:
+            continue
+        chance = np.clip(1 - p ** n - (1 - p) ** n, 0.02, 0.98)
+        out += np.log(true / chance if 0 < k < n else (1 - true) / (1 - chance))
+        if 0 < k < n:
+            ratio = np.median(gates[own[~v[own]], 3]) / np.median(gates[own[v[own]], 3])
+            out += np.log(2 * wider) if ratio > clearly else np.log(2 * (1 - wider)) if ratio < 1 / clearly else 0
+    return float(out)
+
+
+def rim_in_wells(inside):
+    """Share of the edge of the die that would lie in a well. There is substrate all around a circuit."""
+    return float(np.r_[inside[0], inside[-1], inside[:, 0], inside[:, -1]].mean())
 
 
 def drop_empty(inside, side, keep, *, most=1000, few=0.2):

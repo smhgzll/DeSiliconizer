@@ -80,8 +80,9 @@ def straight_bars(metal, *, width=(8, 46), longer=1.6, least=30, jump=6):
 
 def beside(image, metal, bar, *, off=4, wide=8, least=5):
     """Mean of ``image`` next to the bar for every place along it, (2, length): below and above; NaN where metal lies there."""
-    v, free = _turned(image, bar.along), _turned(metal == 0, bar.along)
-    at, step = np.arange(bar.start, bar.start + len(bar.low))[:, None], off + np.arange(wide)[None]
+    rows = slice(bar.start, bar.start + len(bar.low))
+    v, free = _turned(image, bar.along)[rows], _turned(metal, bar.along)[rows] == 0
+    at, step = np.arange(len(bar.low))[:, None], off + np.arange(wide)[None]
     out = []
     for x in (bar.low[:, None] - step, bar.high[:, None] + step):
         ok = (x >= 0) & (x < v.shape[1])
@@ -145,30 +146,36 @@ def read_bar(lines, thick, black):
             over[i] = (1.0 if sides == 2 else 0.5) * (kind @ UNEXPLAINED)
     stay = np.stack([-OXIDE * thick, OXIDE * thick + 0.02, OXIDE * thick], 1)
     step, soft = MISSING * (1 - sure[0]), MISSING * (1 - sure[1])
-    cost, back = np.zeros(3), np.zeros((n, 3), np.int8)
-    for i in range(n):
-        way = np.array([[over[i], step[i], step[i]], [step[i], over[i], soft[i]], [step[i], soft[i], over[i]]]) + cost[:, None]
-        back[i] = way.argmin(0)
-        cost = way.min(0) + stay[i]
-    state, s = np.zeros(n, np.int8), int(cost.argmin())
+    a, b, c, back = 0.0, 0.0, 0.0, []
+    for i, (k, f, g, (u, v, w)) in enumerate(zip(over.tolist(), step.tolist(), soft.tolist(), stay.tolist())):
+        ways = (a + k, b + f, c + f), (a + f, b + k, c + g), (a + f, b + g, c + k)      # into FIELD, BODY and CHANNEL
+        low = [min(q) for q in ways]
+        back.append([q.index(m) for q, m in zip(ways, low)])
+        a, b, c = low[0] + u, low[1] + v, low[2] + w
+    state, s = np.zeros(n, np.int8), (a, b, c).index(min(a, b, c))
     for i in range(n - 1, -1, -1):
         state[i] = s
-        s = int(back[i][s])
+        s = back[i][s]
     cut = np.flatnonzero(np.diff(state)) + 1
     return [(int(state[a]), int(a), int(b)) for a, b in zip(np.r_[0, cut], np.r_[cut, n])]
 
 
-def find_channels(light, metal, thick, black, *, least=16):
-    """[(bar, start, end, clear)] along all bars. ``thick``: +1, -1 or 0 for every pixel, see ``read_bar``.
+def bars_with_lines(light, metal):
+    """[(bar, the lines that go on below it)] for all bars."""
+    return [(bar, lines_across(light, metal, bar)) for bar in straight_bars(metal)]
+
+
+def find_channels(light, metal, thick, black, *, least=16, bars=None):
+    """[(bar, start, end, clear)] along all bars. ``thick``: +1, -1 or 0 for every pixel, see ``read_bar``; ``bars``: see ``bars_with_lines``.
 
     ``clear`` if there is a faint line at both ends. An opening that a black line ends is a contact more often than a gate:
     on the CD4035A 112 of the 132 clear ones are known transistors, and 78 of the 652 others."""
     out = []
-    for bar in straight_bars(metal):
+    for bar, lines in bars if bars is not None else bars_with_lines(light, metal):
         there = beside(thick, metal, bar)
         n = (~np.isnan(there)).sum(0)
         oxide = np.nan_to_num(there).sum(0) / np.maximum(n, 1)
-        q = [(FIELD, 0, 0), *read_bar(lines_across(light, metal, bar), oxide, black), (FIELD, 0, 0)]
+        q = [(FIELD, 0, 0), *read_bar(lines, oxide, black), (FIELD, 0, 0)]
         out += [(bar, bar.start + a, bar.start + b, before[0] == after[0] == BODY) for before, (s, a, b), after in zip(q, q[1:], q[2:])
                 if s == CHANNEL and b - a >= least]
     return out
@@ -209,6 +216,18 @@ def widths_over_thin_oxide(opened, metal, measure=None, *, piece=16):
         wide, long = width_and_length(*q)
         out += [measure(*q) if measure else wide] * max(long // piece, 1)
     return out
+
+
+def gates_on_wires(opened, metal, gate=None, *, wide=14, long=24):
+    """Array of (wire, x, y, length) of what looks like a gate by its size; ``gate``: the widths of ``wells.gate_widths``, if known."""
+    _, wire = cv2.connectedComponents((metal > 0).astype(np.uint8), connectivity=4)
+    out = []
+    for box, axis in open_stretches(opened, metal):
+        w, l = width_and_length(box, axis)
+        x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+        if (gate[0] < w <= gate[1] if gate else w >= wide) and l >= long and wire[y, x]:
+            out.append((wire[y, x], x, y, l))
+    return np.array(out, int).reshape(-1, 4)
 
 
 def _first_beside(tiles, box, side, *, reach=16):

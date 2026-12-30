@@ -143,12 +143,41 @@ def test_the_wider_transistors_are_pmos_but_equal_ones_say_nothing():
 
 # --- the choice of p and n ---
 
-def test_a_reading_that_puts_a_well_at_the_edge_of_the_die_is_less_likely():
+def test_the_edge_of_the_die_is_substrate():
     q = np.ones((400, 400), np.float32)
     q[100:300, 60:340] = -1
     free, none, dist = np.ones_like(q), np.zeros_like(q), np.full(q.shape, 5.0, np.float32)
-    seen = lambda q, **w: wells.contradiction(q, free, none, dist, wide=wells.wide_areas(q, none > 0), **w)          # noqa: E731
-    assert seen(q) < seen(-q)
+    rim = lambda q: wells.rim_in_wells(wells.find_wells(q, free, none, dist, wide=wells.wide_areas(q, none > 0))[0])          # noqa: E731
+    assert rim(q) == 0 and rim(-q) > 0.9
+
+
+def halves():
+    """Wells in the lower half of a die, twenty wires with two gates each: (inside, score(wire, y, length))."""
+    inside = np.zeros((100, 100), bool)
+    inside[50:] = True
+    x = np.repeat(np.arange(20) * 40, 2)
+    return inside, lambda wire, y, long=60: wells.pairs_on_wires(np.c_[wire, x, y, np.full(40, 60) if np.isscalar(long) else long], inside)
+
+
+HIGH, LOW, FIRST = np.full(40, 100), np.full(40, 700), np.arange(40) % 2 == 0
+TWO_EACH = np.repeat(np.arange(1, 21), 2)
+
+
+def test_gates_on_one_wire_are_of_both_types():
+    inside, score = halves()
+    assert score(TWO_EACH, np.where(FIRST, HIGH, LOW)) > 5   # one above and one below on every wire
+    assert score(TWO_EACH, np.where(TWO_EACH % 2, HIGH, LOW)) < -5                   # as many of both, but every wire has two of a kind
+    assert score(np.ones(40, int), np.where(FIRST, HIGH, LOW)) == 0                  # forty gates have both types by chance
+    assert wells.pairs_on_wires(np.zeros((0, 4), int), inside) == 0
+
+
+def test_the_wider_transistor_of_a_pair_is_the_pmos():
+    _, score = halves()
+    y = np.where(FIRST, HIGH, LOW)
+    alike = score(TWO_EACH, y)
+    assert score(TWO_EACH, y, np.where(FIRST, 90, 40)) > alike + 5                   # the wide one outside the wells
+    assert score(TWO_EACH, y, np.where(FIRST, 40, 90)) < alike - 5
+    assert score(TWO_EACH, y, np.where(FIRST, 60, 55)) == alike                      # nearly alike: says nothing
 
 
 def test_several_rows_of_channels_make_a_well_where_no_colour_tells():
@@ -259,3 +288,29 @@ def test_the_oxide_of_a_gate_is_judged_along_its_whole_length():
     assert _part_of((30, 60, 50, 90), 1, gate)
     assert not _part_of((30, 200, 50, 290), 1, gate)         # most of it lies past the end
     assert not _part_of((60, 60, 80, 90), 1, gate) and not _part_of((30, 60, 50, 90), 0, gate)
+
+
+def test_the_rarest_width_between_two_peaks_is_named_with_how_rare_it_is():
+    widths = [12] * 300 + [13] * 100 + [16] * 10 + [20] * 150 + [21] * 150
+    rare, at, top = wells.two_widths(widths)
+    assert rare < 0.1 and 14 <= at <= 18 and top in (20, 21)
+    assert wells.two_widths(widths + [k for k in range(8, 40) for _ in range(150)])[0] > wells.RARE_WIDTH      # all widths alike
+    assert wells.two_widths([12] * 50) is None                                               # too few to say anything
+    assert wells.two_widths([12] * 500) is None                                              # one width only
+
+
+def test_gates_are_listed_with_the_wire_they_hang_on():
+    metal, opened = np.zeros((300, 300), np.uint8), np.zeros((300, 300), np.float32)
+    metal[20:280, 40:60] = metal[20:280, 140:160] = metal[20:280, 220:232] = 1
+    metal[140:150, 40:160] = 1                                                               # the first two are one wire
+    for x0, x1 in ((40, 60), (140, 160), (220, 232)):
+        opened[30:120, x0:x1] = -1
+    q = channels.gates_on_wires(opened, metal, (16, 28))
+    assert len(q) == 2 and q[0][0] == q[1][0] and {int(v) for v in q[:, 1]} == {50, 150}
+    assert channels.gates_on_wires(opened, np.zeros_like(metal)).shape == (0, 4)
+
+
+def test_bars_looked_at_before_give_the_same_channels():
+    light, metal, oxide, q = found([(60, 80, 180, 200), (230, 250, 330, 350)])
+    again = channels.find_channels(light, metal, oxide, BLACK, bars=channels.bars_with_lines(light, metal))
+    assert len(q) == 6 and [v[1:] for v in again] == [v[1:] for v in q]

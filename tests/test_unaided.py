@@ -1,8 +1,11 @@
 """Colour samples found without a person, on small drawn examples."""
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
 
+from desiliconizer import pipeline
 from desiliconizer.segmentation import metalgate, oxide, unaided, wells
 from desiliconizer.segmentation.colours import colour_samples, learned_metal, told_by_samples
 
@@ -204,3 +207,20 @@ def test_rims_at_the_edge_of_the_picture_do_not_fail():
     light, opened = np.full((60, 80), 120, np.uint8), np.zeros((60, 80), np.float32)
     assert oxide.open_beside(opened, light, metal, rim).shape == metal.shape
     assert oxide.open_beside(opened, light[::-1].copy(), metal[::-1].copy(), rim[::-1].copy()).shape == metal.shape
+
+
+def test_thin_oxide_speaks_louder_than_thick():
+    f = SimpleNamespace(dist=np.array([[5.0, 5.0, 90.0, 5.0]]))
+    q = metalgate._oxide_near_metal(f, np.array([[1, 2, 1, 0]]), np.array([0.0, -1.0, 1.0]), np.ones((1, 4)))
+    assert q[0, 0] == 1 and q[0, 1] == -0.5                  # thin: n lies in a well; thick: the other way round, but less sure
+    assert np.isnan(q[0, 2:]).all()                          # far from any metal, or no region
+
+
+@pytest.mark.parametrize("unaided_, asked, changed", [(True, {}, False), (True, {"brighten": True}, True), (False, {}, True), (False, {"brighten": False}, False)])
+def test_a_dark_photograph_keeps_its_lightness_where_samples_are_found_by_themselves(tmp_path, unaided_, asked, changed):
+    im = np.full((200, 200, 3), 40, np.uint8)
+    im[:, 60:120] = 120
+    cv2.imwrite(str(tmp_path / "die.png"), im)
+    project = SimpleNamespace(images={}, options={"preprocess": asked} if asked else {}, image_path=lambda role: tmp_path / "die.png")
+    out = pipeline._load(project, {"unaided": unaided_}, "top", lambda text: None)
+    assert (out.max() > im.max()) == changed

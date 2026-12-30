@@ -637,6 +637,52 @@ def _learned(s):
     return float(np.clip(0.6 + 0.25 * s.rim, 0.6 if s.lined else 0.3, 0.85))
 
 
+def _lone_bars(kept, gates, lab, uf, stats, rails):
+    """Bars of metal that lead nowhere and tie their strip to the body: found once the nets are settled, joined in ``uf``.
+
+    Metal that meets the diffusion of one kind only, works no gate and goes to no other metal carries no signal. Its use is to
+    short a source to the body beside or below it: in the solved UM66T all 363 such bars are on a supply. In a stack of
+    transistors the strip between two gates may bear one too (the NOR gates of the CD4035A), so the circuit has to agree: the
+    transistor's other end is an output which its partner of the other type, on the same gate wire, pulls to the other supply.
+    A strip whose transistor has the supply at its other end already, or whose gates share one output, is the middle of a stack.
+    """
+    metal, kinds, at = defaultdict(set), defaultdict(set), {}
+    for q in kept:
+        for k in (q.a, q.b):
+            if k[0] == "m":
+                metal[uf.find(k)].add(k[1])
+            elif k[0] == "d":
+                kinds[uf.find(k)].add(int(lab[k[1]]))
+    out, open_ = [], {n: next(iter(on)) for n, on in metal.items() if len(on) == 1 and len(kinds[n] & {PD, ND}) == 1}
+    works = {uf.find(("m", g.metal)) for g in gates}
+    while True:
+        power, ground = (uf.find(r) for r in rails)
+        ends, pulls = defaultdict(list), set()
+        for g in gates:
+            w, a, b, p = uf.find(("m", g.metal)), uf.find(("d", g.a)), uf.find(("d", g.b)), int(lab[g.a]) == PD
+            if a != b:
+                ends[a].append((w, b))
+                ends[b].append((w, a))
+                pulls |= {(w, o, p) for r, o in ((a, b), (b, a)) if r == (power if p else ground)}
+        new = []
+        for n, m in open_.items():
+            p, on = PD in kinds[n], ends[n]
+            rail = power if p else ground
+            if n in (power, ground) or n in works or not any((w, o, not p) in pulls for w, o in on):
+                continue
+            if any(o == rail for _, o in on) or any(w != v and (w, o, not p) in pulls for w, _ in on for v, o in on):
+                continue
+            new.append((n, m, p))
+        if not new:
+            return out
+        for n, m, p in new:
+            ev = Evidence("inferred", 0.8, f"a bar that leads nowhere, on a source by its partner: tied to the body, {'power' if p else 'ground'}")
+            x, y, w, h = (int(v) for v in stats[m, :4])
+            out.append(Link(rails[0] if p else rails[1], ("m", m), ev.conf, (x + w // 2, y + h // 2), ev))
+            uf.union(out[-1].a, out[-1].b)
+            del open_[n]
+
+
 def _feeders(links, gates, lab, uf, rails, known, *, least=6, ratio=3, work=3, wires=5, most=6, pairs=3):
     """Metal that is a supply line by what it feeds through its own contacts: sources of one device type only, on many gate wires.
 
@@ -664,25 +710,31 @@ def _feeders(links, gates, lab, uf, rails, known, *, least=6, ratio=3, work=3, w
         if q.a[0] == "m" and q.b[0] == "d" and q.a not in known:
             to[q.a].add(strips.find(q.b))
             at.setdefault(q.a, q.site)
-    out, feeds = [], {}
-    for m, ends in to.items():
-        v = {k: Counter(g for t in ends if t in fed for g in fed[t][k] if g != m[1]) for k in (PD, ND)}
-        feeds[m] = v
-        p, n = (sum(min(q, most) for q in v[k].values()) for k in (PD, ND))
-        if max(p, n) < max(least, ratio * min(p, n)) or len(v[PD if p > n else ND]) < wires or v[PD].total() + v[ND].total() < work * own[m[1]]:
-            continue
-        ev = Evidence("inferred", 0.95, f"its own contacts feed {v[PD].total()} PMOS on {len(v[PD])} gate wires and {v[ND].total()} NMOS on "
-                                       f"{len(v[ND])}: {'power' if p > n else 'ground'} line")
-        out += [Link(rails[0] if p > n else rails[1], m, ev.conf, at[m], ev) for _ in range(max(p, n) - min(p, n))]
-    found = {q.b: q.a for q in out}
-    for m, v in feeds.items():
-        for rail, mine, other in ((rails[0], PD, ND), (rails[1], ND, PD)):
-            shared = {g for q, r in found.items() if r != rail for g in feeds[q][other]} & set(v[mine])
-            if m not in found and len(shared) >= pairs and 2 * len(v[mine]) > 3 * len(v[other]):
-                ev = Evidence("inferred", 0.95, f"on {len(shared)} gate wires it feeds the {'PMOS' if mine == PD else 'NMOS'} beside devices that a known "
-                                                f"supply feeds: the {'power' if rail == rails[0] else 'ground'} line")
-                out += [Link(rail, m, ev.conf, at[m], ev) for _ in shared]
-    return out
+    feeds = {m: {k: Counter(g for t in ends if t in fed for g in fed[t][k] if g != m[1]) for k in (PD, ND)} for m, ends in to.items()}
+    out, found = [], {}
+
+    def tell(m, rail, why, times):
+        ev = Evidence("inferred", 0.95, why)
+        found[m] = rail
+        return [Link(rail, m, ev.conf, at[m], ev) for _ in range(times)]
+    while True:                                              # a line found makes others plain: what a supply works as a gate says nothing
+        idle, before = {q[1] for q in (*found, *known)}, len(found)
+        left = {m: {k: Counter({g: c for g, c in v[k].items() if g not in idle}) for k in (PD, ND)} for m, v in feeds.items() if m not in found}
+        for m, v in left.items():
+            p, n = (sum(min(q, most) for q in v[k].values()) for k in (PD, ND))
+            if max(p, n) < max(least, ratio * min(p, n)) or len(v[PD if p > n else ND]) < wires or v[PD].total() + v[ND].total() < work * own[m[1]]:
+                continue
+            out += tell(m, rails[0] if p > n else rails[1], f"its own contacts feed {v[PD].total()} PMOS on {len(v[PD])} gate wires and {v[ND].total()} NMOS on "
+                                                            f"{len(v[ND])}: {'power' if p > n else 'ground'} line", max(p, n) - min(p, n))
+        first = dict(found)                                  # partners of partners would be guesses upon guesses
+        for m, v in left.items():
+            for rail, mine, other in ((rails[0], PD, ND), (rails[1], ND, PD)):
+                shared = {g for q, r in first.items() if r != rail for g in feeds[q][other]} & set(v[mine])
+                if m not in found and len(shared) >= pairs and 2 * len(v[mine]) > 3 * len(v[other]):
+                    out += tell(m, rail, f"on {len(shared)} gate wires it feeds the {'PMOS' if mine == PD else 'NMOS'} beside devices that a known "
+                                         f"supply feeds: the {'power' if rail == rails[0] else 'ground'} line", len(shared))
+        if len(found) == before:
+            return out
 
 
 def _no_strips(links, uf, one, other, *, least=3):
@@ -1138,8 +1190,9 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
     for (u, v) in stuck:
         d.issues.append(Issue("contradiction", "two outputs are joined by strong evidence only; a transistor may be misread",
                               gates_box(gates, u, v)))
-    raw.links = kept + supply + ruled
-    for q in supply + list({q.b: q for q in lines if any(q is k for k in kept)}.values()):
+    bars = _lone_bars(kept + ruled, gates, lab, uf, raw.metal_stats, (VDD, GND)) if seg.opened is not None else []
+    raw.links = kept + supply + ruled + bars
+    for q in supply + list({q.b: q for q in lines if any(q is k for k in kept)}.values()) + bars:
         d.issues.append(Issue("inferred_supply", q.ev.note, where(q)))
     for s in raw.sites:
         s.contact = 0.0

@@ -1,9 +1,10 @@
 """Supply wires known by what they feed, areas that touch both supplies, wires that work transistors, and drivers that are no gates."""
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from desiliconizer.extract.connect import Link, UnionFind, _feeders, _learned, _no_strips, _works_for
+from desiliconizer.extract.connect import Link, UnionFind, _feeders, _learned, _lone_bars, _no_strips, _works_for
 from desiliconizer.extract.metalgate import Site
 from desiliconizer.ir.model import Evidence
 from desiliconizer.recon.logic import _no_gate
@@ -50,6 +51,68 @@ def test_a_wire_that_works_as_much_as_it_feeds_is_no_supply():
     gates += [SimpleNamespace(metal=90, a=100 + k, b=200 + k) for k in range(6)]
     lab |= {k: ND for k in (*range(100, 106), *range(200, 206))}
     assert 90 not in named(_feeders(links, gates, lab, UnionFind(), RAILS, set()))
+
+
+def with_nmos_on_power(gates, links, lab, wires):
+    """The same circuit, with an NMOS on the power line for every one of the gate ``wires``."""
+    for k, g in enumerate(wires):
+        a, b = 300 + 2 * k, 301 + 2 * k
+        gates.append(SimpleNamespace(metal=g, a=a, b=b))
+        links.append(Link(("m", 90), ("d", a), 0.9))
+        lab |= {a: ND, b: ND}
+    return gates, links, lab
+
+
+def test_devices_worked_by_a_supply_do_not_count_against_a_line():
+    known = {("m", 91)}                                      # the ground line is known, so what it "works" are misread places
+    gates, links, lab = with_nmos_on_power(*inverters(7), [91] * 5)
+    assert named(_feeders(links, gates, lab, UnionFind(), RAILS, known)) == {90: VDD}
+    gates, links, lab = with_nmos_on_power(*inverters(7), range(400, 405))
+    assert named(_feeders(links, gates, lab, UnionFind(), RAILS, known)) == {}, "the same devices on wires of their own do count"
+
+
+def test_a_supply_found_makes_the_next_one_plain():
+    gates, links, lab = inverters(22)                        # power seen at the first eight only, ground at the others: no pair in common
+    links = [q for q in links if (q.b[1] < 32) == (q.a == ("m", 90))]
+    gates, links, lab = with_nmos_on_power(gates, links, lab, [91] * 4)
+    assert named(_feeders(links, gates, lab, UnionFind(), RAILS, set())) == {90: VDD, 91: GND}
+
+
+def lone(*more, devices=(), kinds=None, drop=()):
+    """An inverter: gate wire 1, output 2 on strips 11 (p) and 12 (n), ground on strip 13, bar 5 on the p strip 10. The bars tied to a supply."""
+    lab = np.zeros(40, int)
+    for t, k in {10: PD, 11: PD, 12: ND, 13: ND, **(kinds or {})}.items():
+        lab[t] = k
+    gates = [SimpleNamespace(metal=1, a=10, b=11), SimpleNamespace(metal=1, a=12, b=13), *(SimpleNamespace(metal=m, a=a, b=b) for m, a, b in devices)]
+    links = [Link(("m", 5), ("d", 10), 0.9), Link(("m", 2), ("d", 11), 0.9), Link(("m", 2), ("d", 12), 0.9), Link(GND, ("m", 9), 0.9),
+             Link(("m", 9), ("d", 13), 0.9), *more]
+    uf = UnionFind()
+    links = [q for k, q in enumerate(links) if k not in drop]
+    for q in links:
+        uf.union(q.a, q.b)
+    out = _lone_bars(links, gates, lab, uf, np.zeros((40, 5), int), RAILS)
+    assert all(uf.find(q.a) == uf.find(q.b) and q.ev.source == "inferred" for q in out)
+    return {q.b[1]: q.a for q in out}
+
+
+def test_a_bar_that_leads_nowhere_ties_a_source_to_the_body():
+    assert lone() == {5: VDD}
+    other = dict(kinds={14: PD, 15: PD, 16: ND, 17: ND}, devices=[(3, 14, 15), (3, 16, 17)])     # beside it one whose ground is a bar
+    more = [Link(VDD, ("m", 8), 0.9), Link(("m", 8), ("d", 14), 0.9), Link(("m", 4), ("d", 15), 0.9), Link(("m", 4), ("d", 16), 0.9), Link(("m", 6), ("d", 17), 0.9)]
+    assert lone(*more, **other) == {5: VDD, 6: GND}
+
+
+@pytest.mark.parametrize("why,given", [
+    ("it goes on to another wire", dict(more=[Link(("m", 5), ("m", 6), 0.9)])),
+    ("its strip reaches another wire", dict(more=[Link(("m", 6), ("d", 10), 0.9)])),
+    ("it joins p and n silicon: an output", dict(more=[Link(("m", 5), ("d", 20), 0.9)], kinds={20: ND})),
+    ("it works a transistor", dict(devices=[(5, 21, 22)], kinds={21: ND, 22: ND})),
+    ("the partner is not on ground, so nothing tells a source from the middle of a stack", dict(drop=(3,))),
+    ("NOR: the other transistor on the strip has power already", dict(more=[Link(VDD, ("d", 23), 0.9)], devices=[(7, 10, 23)], kinds={23: PD})),
+    ("NOR: the other transistor's partner pulls the same output", dict(devices=[(7, 10, 23), (7, 12, 13)], kinds={23: PD})),
+])
+def test_other_metal_is_no_lone_bar(why, given):
+    assert lone(*given.get("more", ()), **{k: v for k, v in given.items() if k != "more"}) == {}, why
 
 
 @pytest.mark.parametrize("wires,dropped", [((1, 2, 3), 3), ((1, 2), 0), ((1, 3, 4), 0)])

@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from desiliconizer.segmentation import oxide, unaided
-from desiliconizer.segmentation.line_model import OPINIONS, STEP, THICK, LineModel, together
+from desiliconizer.segmentation.line_model import OPINIONS, STEP, THICK, LineModel, alternatives, together
 from desiliconizer.segmentation.tiles import find_runs
 
 
@@ -69,6 +69,23 @@ def test_groupings_agree_on_one_direction():
     assert (together([first, [(5.0, a)]], w) == a).all()     # no opposite there: nothing to choose
 
 
+def test_readings_that_differ_are_all_kept():
+    a, b, w = np.array([1.0, 1, 1, 1, -1, -1, -1, -1]), np.array([1.0, -1, 1, -1, 1, -1, 1, -1]), np.ones(8)
+    almost = a * [1, 1, 1, 1, 1, 1, 1, 0.5]
+    out = alternatives([[(10.0, a), (9.0, -a)], [(8.0, -almost), (7.0, b)]], w)
+    assert len(out) == 2                                     # the opposite of a reading, and one nearly like it, count as one
+    assert (np.sign(out[0]) == a).all() and abs(out[0][-1]) < 1 and (out[1] == b).all()
+
+
+def test_every_reading_comes_with_both_oxides_turned():
+    kind, *given = blocks(True)
+    given[2][len(kind) // 2:] = -1                           # the second half on thin oxide
+    found = unaided.likely_readings(*given)
+    signs = {tuple(np.sign(m[[2, -1]] * kind[[2, -1]])) for _, m in found[:4]}
+    assert signs == {(1, 1), (1, -1), (-1, 1), (-1, -1)}
+    assert all(p[0] >= q[0] for p, q in zip(found, found[1:]))
+
+
 def test_colours_are_compared_beside_a_line_and_not_as_means():
     """A field that is purple at its far end and blue at the line looks like the blue region across the line."""
     tiles = np.zeros((80, 200), np.int32)
@@ -119,6 +136,15 @@ def test_the_level_of_black_lines_is_learned(black):
     runs = find_runs(tiles, np.zeros(tiles.shape, np.uint8))
     level = oxide.learned_level(light, tiles, stats, runs, which, tiles > 0, samples, 44.0)
     assert black < level < 100 if black > 44 else level == 44.0        # the usual level stays where it does as well
+
+
+def test_a_level_in_the_middle_of_a_plateau_is_taken():
+    light, tiles, thin = checks(30, faint=100)
+    stats = np.array([[0, 0, 0, 0, int((tiles == i).sum())] for i in range(tiles.max() + 1)])
+    samples = [((0, 1), np.array([130.0, a, b, 12]), np.eye(4) * 4) for a, b in ((100, 126), (150, 100))]
+    runs = find_runs(tiles, np.zeros(tiles.shape, np.uint8))
+    level = oxide.learned_level(light, tiles, stats, runs, np.where(thin[tiles], 1, 0), tiles > 0, samples, 105.0)
+    assert 45 < level < 85                                   # anything from 35 to 95 would do: far from both
 
 
 def test_small_samples_at_all_distances_still_give_a_colour():

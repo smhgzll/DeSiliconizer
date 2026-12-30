@@ -73,7 +73,8 @@ def _load(project, tech, role, note):
         raise FileNotFoundError(f"cannot read image {p}")
     note(f"{role}: {im.shape[1]} x {im.shape[0]} px")
     pre = _section(tech, project, "preprocess")
-    if pre.get("brighten", True):
+    # Without samples lightness is measured against the silicon later on; a stretched picture has lost what was brighter than white.
+    if pre.get("brighten", True) and (not tech.get("unaided") or "brighten" in project.options.get("preprocess", {})):
         light = brighten(im)
         if light is not im:
             note(f"{role}: dark photograph, brightened until its metal is white")
@@ -102,8 +103,9 @@ def calibration(project):
 
 
 def _features(project, tech, note, seeds):
-    top = _load(project, tech, "top", note)
     learned = tech["learned"] = _section(tech, project, "segment").get("colours") == "learned" or not seeds
+    tech["unaided"] = not seeds
+    top = _load(project, tech, "top", note)
     lab = cv2.cvtColor(top, cv2.COLOR_BGR2LAB)
     tech["few_colours"] = "metal" not in project.images and (learned or two_coloured(lab, seeds))
     boxes = [q[:4] for q in seeds] or bare_silicon(lab)
@@ -117,7 +119,7 @@ def _features(project, tech, note, seeds):
     metal, like = learned_metal(lab, boxes) if learned else (None, None)
     if learned:                                              # how dark a line is only means something against the silicon beside it
         gain = SILICON_LIGHT / silicon_light(lab, boxes)
-        if not 0.9 < gain < 1.1:
+        if abs(gain - 1) > (0.1 if seeds else 0.01):         # samples carry their own limits
             note(f"silicon is {'brighter' if gain < 1 else 'darker'} here than on the photographs known so far: lightness times {gain:.2f}")
             top = cv2.convertScaleAbs(top, alpha=gain)
     f = compute_features(top, given=metal, **opts)

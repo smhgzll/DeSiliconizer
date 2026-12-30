@@ -21,15 +21,15 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 
 - **A second real chip.** In progress. The RCA CD4035A gives 214 transistors and 37 gates, but a clock driver and some gates
   of the input circuits are missing, so it does not run in simulation. Nine more photographs of the same technology give
-  15 complete gates between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
-- **Missing connections on the CD4035BK.** Gates and contacts are told apart by the width of their metal now, and 91 of 106 gates marked
-  by eye become transistors. Nine of 21 NMOS gates are missing, 60 nets have no driver, and the wells beside the pads are still read as strips; only
-  their false connections are dropped.
+  49 complete gates between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+- **Missing connections on the CD4035BK.** 101 of 109 gates in the rows known by eye become transistors, but 66 nets have no driver and 19 have half a driver. The wells
+  beside the pads are still read as strips; only their false connections are dropped.
 - **A lone contact as wide as a gate** is taken for a transistor at a few places of the CD4035A.
-- **Finding the wells on other chips.** Works on both CD4035 and on the CD4046, not on the CD4000, CD4011 and HCF4056.
+- **Finding the wells on other chips.** Works on both CD4035 and, for the transistors, on the CD4046. Partly on the CD4011 and the CD4516. Not on the CD4000 and HCF4056.
+- **Open surfaces at the edge of the die** are read as p on the CD4046. There are no transistors on them, but the wells beside the pads come out wrong.
 - **Contacts wider than gates.** So it is on the CD4011. The program takes the wide ones for gates everywhere.
-- **Connections of the CD4046.** 151 of 159 gates and 186 of 232 contacts are found, and 89 % of the contacts of the program are real, but only 4 gates are
-  complete: 36 nets have no driver, and a wrong contact spoils more than one gate.
+- **Connections of the CD4046.** 146 of 159 gates and 185 of 232 contacts are found, and 89 % of the contacts of the program are real. 15 gates are
+  complete, but 26 nets have no driver and 29 have half a driver. A wrong contact spoils more than one gate.
 - **Photographs without black steps in the oxide** (K561IE11, MC14534). There is hardly any evidence for wells or gates yet.
 - **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
   dropped. This spoils four of seven test dies with a counter that has a reset.

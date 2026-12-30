@@ -180,3 +180,24 @@ def together(readings, weight):
         if all(found):
             sides.append((sum(r[0] for r in found), side, np.mean([r[1] for r in found], axis=0)))
     return max(sides)[2]
+
+
+def alternatives(readings, weight, *, most=4, alike=0.85):
+    """The readings of several groupings that really differ, each the mean of what the groupings make of it; most explaining first.
+
+    A reading and its opposite count as one. ``weight``: of every region."""
+    def like(p, q):
+        return (weight * p * q).sum() / max(np.sqrt((weight * p * p).sum() * (weight * q * q).sum()), 1e-9)
+    out = []
+    for _, m in sorted((r for q in readings for r in q), key=lambda r: -r[0]):
+        if len(out) == most:
+            break
+        if any(abs(like(m, q)) > alike for q in out):
+            continue
+        near = [m]
+        for q in readings:
+            _, r = max(((e, r) for e, r in q if abs(like(m, r)) > alike), key=lambda r: r[0], default=(0, None))
+            if r is not None:
+                near.append(np.sign(like(m, r)) * r)
+        out.append(np.mean(near, 0))
+    return out

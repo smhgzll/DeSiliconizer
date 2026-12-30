@@ -16,7 +16,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .line_model import GROUPINGS, LineModel, together
+from .line_model import GROUPINGS, LineModel, alternatives, together
 
 FAR = 16                              # px from the metal; from here on it no longer matters
 SCALE = np.float32([1 / 8, 1 / 4, 1 / 4, 1 / 5])      # what counts as one step of lightness, a, b and distance
@@ -240,9 +240,25 @@ def n_or_p_silicon(colour, area, thick, lines, strips, use, parts=NONE, *, group
     ``thick``: -1 (thin oxide) to +1. ``parts``: see ``three_parts``. The mean over several ``groupings`` of the colours;
     where these disagree little is known, and the mean says so.
     """
+    _, readings, weight = _models(colour, area, thick, lines, strips, use, parts, groupings, seeds)
+    return together(readings, weight)
+
+
+def _models(colour, area, thick, lines, strips, use, parts, groupings, seeds):
     look = colour * SCALE
     models = [LineModel(colour, area, thick, lines, strips, use, parts, look, k, s, _kmeans, wider_side) for k, s in groupings]
-    return together([m.readings(two_sides, seeds) for m in models], np.where(use, np.minimum(area, 400.0), 0))
+    return models, [m.readings(two_sides, seeds) for m in models], np.where(use, np.minimum(area, 400.0), 0)
+
+
+def likely_readings(colour, area, thick, lines, strips, use, parts=NONE, *, groupings=GROUPINGS, seeds=(1, 2), most=10):
+    """[(what it explains in nats, types)] of the ``most`` readings that explain most, for a decision by other evidence.
+
+    As ``n_or_p_silicon``, but with every reading that differs, and each of them with n and p exchanged on thin oxide, on
+    thick oxide, on both and on neither.
+    """
+    models, readings, weight = _models(colour, area, thick, lines, strips, use, parts, groupings, seeds)
+    out = [m * np.where(thick < 0, a, b) for m in alternatives(readings, weight) for a in (1, -1) for b in (1, -1)]
+    return sorted(((float(np.mean([v.explains(m) for v in models])), m) for m in out), key=lambda r: -r[0])[:most]
 
 
 class Surfaces:

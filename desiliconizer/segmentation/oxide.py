@@ -8,6 +8,8 @@ metal over thick oxide does nothing but cross.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import cv2
 import numpy as np
 from scipy import sparse
@@ -15,6 +17,17 @@ from scipy import sparse
 from .wells import gate_widths, run_length
 
 BLACK = 44.0             # lightness; the edge of an opening is darker, other outlines are lighter
+
+
+class Shadow(NamedTuple):
+    """How dark it is beside metal where the edge of an opening runs there, and how that is measured.
+
+    Metal throws a shadow of its own. In some photographs its darkest point is lighter than the edge of an opening; in others it is
+    as dark but narrower, so that only the way from the metal to the region as a whole (``mean``) tells one from the other."""
+    level: float = BLACK
+    mean: bool = False
+
+
 SOFT = 12.0              # levels over which the vote of an outline fades in
 COLOUR = 2.0             # weight of a region's own colour against the lines around it
 ROUNDS = 12              # of reading the regions by their colours and the colours by their regions
@@ -35,7 +48,7 @@ def _alike(samples):
     return k
 
 
-def black_level(dark, px, *, darkest=57, share=0.06, valley=0.6):
+def black_level(dark, px, *, darkest=57, share=0.045, valley=0.6):
     """The lightness that parts the black lines of this photograph from its faint ones, or None if it shows no black lines.
 
     ``dark``: lightness of every line, ``px``: its length. Where both kinds show there are two peaks with a valley between.
@@ -62,9 +75,10 @@ def outline_darkness(light, runs, at):
     return out
 
 
-def beside_darkness(light, metal, runs, at):
-    """The same for runs over metal: the darkest line on either side of the metal, two columns."""
-    soft = cv2.GaussianBlur(light, (3, 3), 0)
+def beside_darkness(light, metal, runs, at, *, mean=False):
+    """The same for runs over metal: the darkest line on either side of the metal, two columns; or with ``mean`` how dark the
+    way from the metal to the region is as a whole. The shadow of the metal is as dark as the edge of an opening, but narrower."""
+    soft = light if mean else cv2.GaussianBlur(light, (3, 3), 0)
     out = np.full((len(at), 2), 255, np.float32)
     for j, i in enumerate(at):
         s, e, a, b = int(runs.s[i]), int(runs.e[i]) + 1, int(runs.p0[i]), int(runs.p1[i]) + 1
@@ -73,7 +87,10 @@ def beside_darkness(light, metal, runs, at):
         if k.any():
             v, m = v[:, k].astype(np.float32), m[:, k]
             before, behind = np.cumsum(m, 0) == 0, np.cumsum(m[::-1], 0)[::-1] == 0
-            out[j] = [np.median(np.where(q, v, 255).min(0)) for q in (before, behind)]
+            if mean:
+                out[j] = [np.median(np.where(q, v, 0).sum(0) / np.maximum(q.sum(0), 1)) for q in (before, behind)]
+            else:
+                out[j] = [np.median(np.where(q, v, 255).min(0)) for q in (before, behind)]
     return out
 
 
@@ -92,13 +109,14 @@ def _colours_and_lines(tiles, stats, runs, which, known, samples, largest=20, wi
     return n, count, of, at, a, b, sure[a] & sure[b], like, _field_samples(of[big])
 
 
-def learned_level(light, tiles, stats, runs, which, known, samples, usual, *, levels=np.arange(30, 91, 2.5), least=0.15, better=1.25, thin=0.05):
+def learned_level(light, tiles, stats, runs, which, known, samples, usual, *, levels=np.arange(30, 91, 2.5), least=0.1, better=1.25, thin=0.05,
+                  near=0.9):
     """The level that parts black lines from faint ones, learned from this photograph; ``usual`` if that is not clearly worse.
 
     Every level sorts the colours into those of thin and those of thick oxide, as ``thickness`` does. If the level is right the
     lines agree: black between a thin and a thick colour, faint between two of a kind. How far one tells the other (their mutual
-    information, in nats) is measured for every level and the most telling one is taken. A photograph where no level tells
-    much, or where next to nothing would be thin oxide, keeps ``usual``.
+    information, in nats) is measured for every level and the most telling one is taken, or the middle of those around it that
+    tell ``near`` as much. A photograph where no level tells much, or where next to nothing would be thin oxide, keeps ``usual``.
     """
     _, count, of, at, a, b, both, like, field = _colours_and_lines(tiles, stats, runs, which, known, samples)
     if not both.any() or field.all():
@@ -117,15 +135,55 @@ def learned_level(light, tiles, stats, runs, which, known, samples, usual, *, le
         return float((t * np.log(t / (t.sum(1, keepdims=True) * t.sum(0, keepdims=True)))).sum()), float(area[x < -0.2].sum())
     found = [(*told(level), float(level)) for level in levels]
     clear, share, level = max(found)
-    return level if clear >= least and share >= thin and clear > better * told(usual)[0] else usual
+    if clear < least or share < thin or clear <= better * told(usual)[0]:
+        return usual
+    first = last = [v for *_, v in found].index(level)
+    while first and found[first - 1][0] >= near * clear:
+        first -= 1
+    while last + 1 < len(found) and found[last + 1][0] >= near * clear:
+        last += 1
+    return (found[first][2] + found[last][2]) / 2
 
 
-def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=BLACK, largest=20, widest=16, least=8):
+def over_metal(runs, widest=16, least=8):
+    """The runs that lead over metal from one region to another."""
+    return np.flatnonzero((runs.a != runs.b) & (runs.metal > 0) & (runs.e - runs.s <= runs.metal + 2 * widest) & (runs.length >= least))
+
+
+def lies_in(runs, at, where, half=0.5):
+    """Which of the runs ``at`` over metal cross it at ``where`` for the most part."""
+    out = np.zeros(len(at), bool)
+    for j, i in enumerate(at):
+        u, v = slice(int(runs.s[i]), int(runs.e[i]) + 1), slice(int(runs.p0[i]), int(runs.p1[i]) + 1)
+        box = where[u, v] if runs.axis[i] == 0 else where[v, u]
+        out[j] = box.sum() > half * runs.metal[i] * runs.length[i]
+    return out
+
+
+def drawn_as_gates(metal, drawn, *, long=5.0, full=0.5):
+    """The pixels of metal that is as wide as a gate over a stretch at least ``long`` times that wide: nothing else is drawn like that.
+
+    ``drawn``: the least and the greatest width of a gate (wells.gate_widths). Wires are narrower; supply rails and pads are wider.
+    """
+    whole = cv2.morphologyEx(metal, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
+    width = np.minimum(run_length(whole, 1), run_length(whole, 0))
+    n, piece, st, _ = cv2.connectedComponentsWithStats(((width >= drawn[0]) & (width < drawn[1]) & (metal > 0)).astype(np.uint8), connectivity=4)
+    size, across = np.maximum(st[:, 2], st[:, 3]), np.minimum(st[:, 2], st[:, 3])
+    good = (size >= long * drawn[0]) & (across <= 1.6 * drawn[1]) & (st[:, 4] >= full * size * drawn[0])
+    good[0] = False
+    return good[piece]
+
+
+def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=BLACK, by_metal=BLACK, beside=None, gates=None, largest=20, widest=16, least=8):
     """(per sample, per region): -1 (thin oxide) to +1 (thick). ``which`` sample every pixel looks like, where that is ``known``.
 
     Two regions with a black line in between have oxide of different thickness, with a faint one the same. The largest
     regions of a die are open field. Colours that no line speaks about go with those that they look like. In the end every
     region is read together with its neighbours, so that a scrap of no clear colour follows from the lines around it.
+    ``by_metal``: how dark a black line is beside metal; None if that is not known yet, then only bare silicon is asked.
+    ``beside``: ``beside_darkness`` of all runs ``over_metal``, if it is known already or measured in another way.
+    ``gates``: pixels of metal that lies over thin oxide for another reason (``drawn_as_gates``). What faces it without a black
+    line in between is thin as well.
     """
     n, count, of, at, a, b, both, like, field = _colours_and_lines(tiles, stats, runs, which, known, samples, largest, widest, least)
     vote = np.clip((outline_darkness(light, runs, at) - black) / SOFT, -1, 0.35) * np.minimum(runs.length[at], 60)
@@ -133,18 +191,26 @@ def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=
     w = w + w.T
     x = _settle(np.where(field, 1.0, 0.0), lambda x: w @ x / 30 + like @ x, field)
     # Beside metal as well: one black line on the way over it leads into an opening, two lead in and out again.
-    over = np.flatnonzero((runs.a != runs.b) & (runs.metal > 0) & (runs.e - runs.s <= runs.metal + 2 * widest) & (runs.length >= least))
-    side = np.clip((beside_darkness(light, metal, runs, over) - black) / SOFT, -1, 1)
+    over = over_metal(runs, widest, least) if by_metal is not None else np.empty(0, int)
+    if beside is None or by_metal is None:
+        beside = beside_darkness(light, metal, runs, over)
+    side = np.clip((beside - (by_metal or 0)) / SOFT, -1, 1)
     a, b = np.r_[a, runs.a[over]], np.r_[b, runs.b[over]]
     vote = np.r_[vote, np.clip(side[:, 0] * side[:, 1], -1, 0.35) * np.minimum(runs.length[over], 60)]
     pull = sparse.coo_matrix((np.r_[vote, vote] / 30, (np.r_[a, b], np.r_[b, a])), shape=(n, n)).tocsr()
+    told = np.zeros(n)
+    if gates is not None and len(over):
+        at = over[lies_in(runs, over, gates)]
+        px = np.minimum(runs.length[at], 60) / 30
+        there = side[np.isin(over, at)]
+        told = -np.bincount(runs.a[at], there[:, 0] * px, n) - np.bincount(runs.b[at], there[:, 1] * px, n)
     trust = COLOUR * np.minimum(count.sum(1) / 100, 1) * (count.sum(1) / np.maximum(stats[:, 4], 1))
     y = np.tanh(trust * (of @ x))
     for _ in range(ROUNDS):
-        y = _settle(y, lambda y: trust * (of @ x) + pull @ y)
+        y = _settle(y, lambda y: trust * (of @ x) + pull @ y + told)
         # What the lines around all regions of one colour say about it, without that colour having a say. If they
         # disagree, the colour means little; if there are few, it goes with those that it looks like.
-        around = np.tanh(pull @ y)
+        around = np.tanh(pull @ y + told)
         heard = of * np.minimum(count.sum(1), 200)[:, None] * (np.abs(around) > 0.3)[:, None]
         x = np.where(field, 1.0, (heard.T @ around + FEW * (like @ x)) / (heard.sum(0) + FEW))
     return x, y
@@ -175,14 +241,24 @@ def _settle(x, field_of, fixed=None):
     return x
 
 
-def around_metal(light, thick, tiles, metal, *, black=BLACK, edge=2, reach=14, along=3.0, unlike=0.2, least=0.02):
+def _along(light, y, x, to, steps, mean):
+    """The darkest point on the straight way from every (y, x) to its goal in ``to``, or the mean of the way."""
+    soft = light if mean else cv2.GaussianBlur(light, (3, 3), 0)
+    out = np.zeros(len(y), np.float32) if mean else np.full(len(y), 255, np.float32)
+    for t in np.linspace(0, 1, steps):
+        v = soft[np.rint(y + t * (to[:, 0] - y)).astype(int), np.rint(x + t * (to[:, 1] - x)).astype(int)].astype(np.float32)
+        out = out + v / steps if mean else np.minimum(out, v)
+    return out
+
+
+def around_metal(light, thick, tiles, metal, *, black=BLACK, mean=False, edge=2, reach=14, along=3.0, unlike=0.2, least=0.02):
     """-1 (thin) to +1 (thick) for every pixel of metal, by the regions that face it on both sides; 0 where none does.
 
     ``thick`` is the reading of every region. If a black line lies between metal and region, up to ``reach`` px away, the
     metal is on the other side of a step. An opening goes around its contact or gate: if one side is thick (over ``unlike``)
     that side counts, and the other belongs to a neighbour. The second result is the reading of the thinner side.
+    ``mean``: ``black`` is about the way to the region as a whole, not about its darkest point.
     """
-    soft = cv2.GaussianBlur(light, (3, 3), 0)
     away, near = cv2.distanceTransformWithLabels((tiles == 0).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
     y, x = np.nonzero(tiles)
     at = np.zeros((near.max() + 1, 2), np.int32)
@@ -190,12 +266,10 @@ def around_metal(light, thick, tiles, metal, *, black=BLACK, edge=2, reach=14, a
     face = (cv2.dilate(metal, np.ones((2 * edge + 1, 2 * edge + 1), np.uint8)) & (1 - metal)) > 0
     y, x = np.nonzero(face & (away <= reach))
     to = at[near[y, x]]
-    darkest = np.full(len(y), 255, np.uint8)
-    for t in np.linspace(0, 1, 9):
-        darkest = np.minimum(darkest, soft[np.rint(y + t * (to[:, 0] - y)).astype(int), np.rint(x + t * (to[:, 1] - x)).astype(int)])
+    dark = _along(light, y, x, to, 9, mean)
     v, w = np.zeros(metal.shape, np.float32), np.zeros(metal.shape, np.float32)
     w[y, x] = 1
-    v[y, x] = thick[tiles[to[:, 0], to[:, 1]]] * np.clip((darkest.astype(np.float32) - black) / SOFT, -1, 1)
+    v[y, x] = thick[tiles[to[:, 0], to[:, 1]]] * np.clip((dark - black) / SOFT, -1, 1)
     d = cv2.GaussianBlur(w, (0, 0), along)
     m = np.where(face & (d > least), cv2.GaussianBlur(v, (0, 0), along) / np.maximum(d, 1e-6), np.nan)
     (l, r, wide), (o, u, high) = _both_sides(m, metal), (z.T for z in _both_sides(m.T, metal.T))
@@ -258,9 +332,8 @@ def bridged(opened, metal, *, limit=-0.2, half=0.6):
     return thin | between(thin, may) | between(thin.T, may.T).T
 
 
-def thin_beside(light, thick, tiles, metal, over, *, unclear=0.5, reach=8, black=BLACK, share=0.6, least=8, sure=-0.6):
+def thin_beside(light, thick, tiles, metal, over, *, unclear=0.5, reach=8, black=BLACK, mean=False, share=0.6, least=8, sure=-0.6):
     """``thick`` with the regions of unclear oxide that lie beside metal over thin oxide (``over``), without a black line between."""
-    soft = cv2.GaussianBlur(light, (3, 3), 0)
     over = cv2.dilate(over.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0                  # up to the very edge of the metal
     away, near = cv2.distanceTransformWithLabels(1 - metal, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
     my, mx = np.nonzero(metal)
@@ -269,11 +342,8 @@ def thin_beside(light, thick, tiles, metal, over, *, unclear=0.5, reach=8, black
     inner = cv2.erode((tiles > 0).astype(np.uint8), np.ones((3, 3), np.uint8))
     y, x = np.nonzero((tiles > 0) & (inner == 0) & (away <= reach) & (np.abs(thick)[tiles] < unclear))
     to = at[near[y, x]]
-    darkest = np.full(len(y), 255, np.uint8)
-    for t in np.linspace(0, 1, 7):
-        darkest = np.minimum(darkest, soft[np.rint(y + t * (to[:, 0] - y)).astype(int), np.rint(x + t * (to[:, 1] - x)).astype(int)])
     r, n = tiles[y, x], len(thick)
-    yes = over[to[:, 0], to[:, 1]] & (darkest > black)
+    yes = over[to[:, 0], to[:, 1]] & (_along(light, y, x, to, 7, mean) > black)
     k, m = np.bincount(r, yes, n), np.bincount(r, minlength=n)
     return np.where((k >= least) & (k >= share * m), np.minimum(thick, sure), thick)
 
