@@ -350,6 +350,10 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
     seg, relaxed = seg.relaxed() if f.marks is not None else (seg, [])
     seg, mended = mend(seg, f.metal, f.marks, f.ridge) if f.marks is not None else (seg, [])
     seg, eaten = complete_eaten(seg, f.metal, f.marks) if f.marks is not None else (seg, [])
+    corrected = []
+    if raw.strips:
+        seg = seg.with_classes([t for t, _, _ in raw.strips], [c for _, c, _ in raw.strips], for_good=True)
+        corrected = list(raw.strips)
     if eaten:
         note(f"{len(eaten)} strips completed of which dirt had left only a part")
     if relaxed:
@@ -366,8 +370,16 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
         note(f"{len(copied)} hidden places completed as in the copies of their cell")
     if rows:
         note(f"{len(rows)} rows of transistors show the strip behind them")
-    if rows or copied or slits or boxed or parted or relaxed or mended or eaten:
+    if rows or copied or slits or boxed or parted or relaxed or mended or eaten or corrected:
         raw = read(seg)
+    if corrected and raw.strips:                             # what is right now can tell about its neighbours
+        corrected += raw.strips
+        seg = seg.with_classes([t for t, _, _ in raw.strips], [c for _, c, _ in raw.strips], for_good=True)
+        raw = read(seg)
+    if corrected:
+        n = sum(c in (PD, ND) for _, c, _ in corrected)
+        note(f"{n} regions read as field are strips and {len(corrected) - n} read as strips are field: "
+             "the lines across the wires and the tails of the gates beside them tell")
     _manual_sites(project, raw)
 
     stage("connect nets", 0.87)

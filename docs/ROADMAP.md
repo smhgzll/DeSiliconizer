@@ -14,20 +14,22 @@ With two photographs the extracted transistors play the whole melody ([BENCHMARK
 - **Names for the blocks.** The names on the page and in the schematic are written by hand (`blocks.json`). The program itself finds only flip-flops,
   gates, counters and arrays.
 - **The sixth stage of the program counter** and the oscillator are drawn as single transistors and gates, because no rule fits them.
-- **One photograph alone is not enough.** The damaged die still gives 27 % of the nets and no melody.
+- **One photograph alone is not enough.** The damaged die still gives 25 % of the nets and no melody.
 - **A photograph with the metal removed** would settle the colours and most crossings.
 
 ## Missing in general
 
-- **A second real chip.** In progress. The RCA CD4035A gives 212 transistors and 38 gates, but a clock driver and some gates
+- **A second real chip.** In progress. The RCA CD4035A gives 214 transistors and 37 gates, but a clock driver and some gates
   of the input circuits are missing, so it does not run in simulation. Nine more photographs of the same technology give
-  14 complete gates between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
-- **Missing connections on the CD4035BK.** Gates and contacts are told apart by the width of their metal now, and 83 of 106 gates marked
-  by eye become transistors (92 in the version before). Twelve of 21 NMOS gates are missing, mostly because the regions beside them are in pieces, and 58 nets have no driver.
+  15 complete gates between them, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+- **Missing connections on the CD4035BK.** Gates and contacts are told apart by the width of their metal now, and 91 of 106 gates marked
+  by eye become transistors. Nine of 21 NMOS gates are missing, 60 nets have no driver, and the wells beside the pads are still read as strips; only
+  their false connections are dropped.
 - **A lone contact as wide as a gate** is taken for a transistor at a few places of the CD4035A.
 - **Finding the wells on other chips.** Works on both CD4035 and on the CD4046, not on the CD4000, CD4011 and HCF4056.
 - **Contacts wider than gates.** So it is on the CD4011. The program takes the wide ones for gates everywhere.
-- **Connections of the CD4046.** 144 of 159 gates are found and the types are right for 94 % of the area, but only 3 gates are complete: 47 nets have no driver.
+- **Connections of the CD4046.** 151 of 159 gates and 186 of 232 contacts are found, and 89 % of the contacts of the program are real, but only 4 gates are
+  complete: 36 nets have no driver, and a wrong contact spoils more than one gate.
 - **Photographs without black steps in the oxide** (K561IE11, MC14534). There is hardly any evidence for wells or gates yet.
 - **Contacts that differ from their copies.** If nearly all equal cells have no contact at a place, a real one there is
   dropped. This spoils four of seven test dies with a counter that has a reset.

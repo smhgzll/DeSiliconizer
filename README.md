@@ -105,7 +105,7 @@ transistors conduct, orange tracks are high, blue ones low. The board exists onl
 | UM66T | One photo of a damaged die | With the metal of a second, undamaged die |
 |---|---|---|
 | Transistors found | 1,145 PMOS, 725 NMOS | 950 PMOS, 751 NMOS |
-| Signal nets explained as logic | 27 % | **91 %** |
+| Signal nets explained as logic | 25 % | **91 %** |
 | Melody ROM bits right | 338 of 384 | **384 of 384** |
 | Notes played right in simulation | none | **63 of 63** |
 
@@ -118,8 +118,8 @@ reference for this chip, and an explained net is one that forms a complete gate 
 64 kHz for a real chip. At that clock the melody would be about 6.6 semitones higher and 1.5 times as fast. We chose
 44,830 Hz so that the first note is the E5 of the score.
 
-On drawn test dies with a known netlist, never used for tuning, 21 of 28 netlists came out exact. A counter with a reset
-is read badly: 1 of 7. All figures, and how to repeat them, are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+On drawn test dies with a known netlist, never used for tuning, 22 of 28 netlists came out exact. A counter with a reset
+is read badly: 0 of 7. All figures, and how to repeat them, are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## What is left
 
@@ -132,7 +132,7 @@ For the UM66T:
 
 For a general tool:
 
-- **A second real chip.** In progress, and the most important open point. An RCA CD4035A gives 212 transistors and 38 gates, but does not run in simulation yet. Nine more photographs of the same technology give 14 complete gates between them, see [the figures](docs/BENCHMARKS.md#other-real-chips).
+- **A second real chip.** In progress, and the most important open point. An RCA CD4035A gives 214 transistors and 37 gates, but does not run in simulation yet. Nine more photographs of the same technology give 15 complete gates between them, see [the figures](docs/BENCHMARKS.md#other-real-chips).
 - **Other processes.** Chips with polysilicon gates or several metal layers, which means nearly all modern ones, cannot be read yet.
 - **Better results from one photograph.**
 - **A test on a real FPGA board**, the Sipeed Tang Primer 20K.

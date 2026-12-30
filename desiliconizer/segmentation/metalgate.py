@@ -112,6 +112,7 @@ class Segmentation:
     opened: np.ndarray | None = None # -1 to +1 on metal: over thin oxide, over thick oxide (oxide.py)
     thick: np.ndarray | None = None          # oxide over every region, -1 (thin) to +1 (thick)
     samples: list | None = None              # colour samples (x0, y0, x1, y1, class) that were used, found or given
+    shown: bool = False                      # the user gave the samples, those of thin oxide as well
 
     @property
     def label(self):
@@ -382,6 +383,7 @@ FAINT = 85                  # lightness; the lines around diffusions and wells a
 REGION = 0.7                # the most that a region has to say about its pixels on a die without samples, see region_share
 CLEAR_KIND = 0.5            # how clearly a region has to be p or n to be read as a whole
 CLEAR_OXIDE, CLEAR_COLOUR = 0.5, 0.2      # how well the oxide of a region, or of a sample, has to be known to read colours by it
+THIN_OXIDE = 0.2            # from here on a region counts as lying below thin oxide, where only diffusion is
 KNOWN_COLOUR = 2.5          # standard deviations from the nearest colour sample
 LINK_PX = 2                 # narrowest passage that counts; on test dies regions joined by one were always of one class
 WIRE_PX = 8                 # thinnest wire
@@ -1118,6 +1120,8 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
         a, b, w, h = (int(v) for v in st[t, :4])
         known.append((a, b, a + w, b + h, bool(WELL[fixed[t]])) if max(w, h) < 200 else (x - 4, y - 4, x + 4, y + 4, bool(WELL[fixed[t]])))
     skin = (*wells.surface(f.lab, f.metal), cv2.morphologyEx(f.lab[..., 0], cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
+    if opened is not None and kind is not None:              # samples that were found tell p from n only; the oxide tells the rest
+        on = np.where((tiles > 0) & (thick[tiles] < -THIN_OXIDE), 1.0, 0.0).astype(np.float32)
     wide = None if opened is None else wells.wide_areas(q, (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2))
     rows = _facing_rows(f, thick, tiles, black) if opened is not None and kind is not None else ()          # given samples tell more
     inside, _ = wells.find_wells(q, free, on if opened is not None else wells.tint_beside(*skin[:3]), f.dist,
@@ -1147,7 +1151,8 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
     seeds = [(*q[:4], CLASSES[x[tiles[(q[1] + q[3]) // 2, (q[0] + q[2]) // 2]]] if q[4] in EITHER else q[4]) for q in seeds]
     mu, sd = fit_colour_model(f, seeds, lent=learned)
     return Segmentation(tiles, st, runs, post, mu, sd, ring_contacts(f.metal, f.ridge), trust < 0.2, np.zeros((0, 5), int), None,
-                        Problem(np.arange(n), x, U, ea, eb, T, st), None, two_colours=True, skin=skin, opened=opened, thick=thick if opened is not None else None, samples=seeds)
+                        Problem(np.arange(n), x, U, ea, eb, T, st), None, two_colours=True, skin=skin, opened=opened, thick=thick if opened is not None else None, samples=seeds,
+                        shown=kind is None)
 
 
 def doubtful_blocks(seg: Segmentation, *, near=60, min_tiles=12):

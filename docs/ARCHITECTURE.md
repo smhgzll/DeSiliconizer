@@ -163,6 +163,25 @@ regions change at the same places on both sides of it, and what lies between the
 found that way had been read as diffusion already. Such a region becomes diffusion of the type that its well asks for, whatever its colour says.
 The reverse, using these regions to search for wells, made the pale photograph worse and is not done.
 
+Three more things are learned from every photograph about itself, and used only where it shows them clearly:
+
+- **How metal looks beside an opening** (`extract/rims.py`). A small kernel model takes the sure gates and wire ends of the photograph
+  as examples of opened oxide and its sure crossings as examples of closed oxide. It gives up windows that look closed and, led along
+  every narrow wire, finds contacts that no outline told of. What rests on it alone is marked `inferred`.
+- **How far the opening of a gate goes on past the strip** (`extract/steps.py`). Dark lines across the metal show where it climbs the edge of
+  an opening. At a gate they lie a fixed distance behind both ends of the strip. So a gate is known even where the metal hides
+  the whole opening, a region beside it is source or drain, and what lies beside its tail is field.
+- **Whether lines right at both ends of a strip tell a contact.** They count only if the sure contacts of the photograph show them three times as often as
+  its sure crossings.
+
+What these correct is read once more, and then a second time for the neighbours. A region more than 5.5 times as thick as a wire is
+no diffusion either.
+
+When nets are joined, the supplies are found by what they feed (`connect._feeders`): sources of one type on many gate wires, and
+then the partner that feeds the other type on the same gate wires. An area that touches both supplies and more wires is no strip but a well
+read as one, and none of its contacts counts. A wire with four gates or more is cut from a supply at its weakest link. These rules work
+only on chips read by their oxide, so the UM66T is not touched by them.
+
 A result that cannot be right is marked as such (`pipeline.signs_of_misreading`): one type of transistor nearly missing, or
 hardly any metal over an opening of the oxide.
 

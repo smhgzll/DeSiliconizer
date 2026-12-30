@@ -1,7 +1,7 @@
 """From overlap sites to nets: decide contacts, merge conductors, emit transistors."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
 import cv2
@@ -632,6 +632,92 @@ def _pad_rails(uf, lab, gates, pads, rails, *, least=8, ratio=3.0):
     return out
 
 
+def _learned(s):
+    """Confidence in a contact for which the model of rims.py speaks; where dark lines at both ends of the strip say the same, at least 0.6."""
+    return float(np.clip(0.6 + 0.25 * s.rim, 0.6 if s.lined else 0.3, 0.85))
+
+
+def _feeders(links, gates, lab, uf, rails, known, *, least=6, ratio=3, work=3, wires=5, most=6, pairs=3):
+    """Metal that is a supply line by what it feeds through its own contacts: sources of one device type only, on many gate wires.
+
+    Nothing but a supply does that, and a supply is hardly a gate itself: it feeds ``work`` times as many devices as it controls.
+    The connections to other metal play no part, so a wrong one cannot change the name; it is the wrong one that is cut
+    afterwards, where the line meets the other supply. For that every device counts as a finding of its own, one link each, but
+    not more than ``most`` on one gate wire: a data line may feed a row of switches that one clock line works.
+
+    The other supply is then known by its partner: in CMOS a gate wire works a device to power and one to ground, so metal that
+    feeds devices of the other type on ``pairs`` or more gate wires of a line found first is the opposite supply.
+    """
+    strips, own = UnionFind(), Counter(g.metal for g in gates)
+    strips.p = dict(uf.p)
+    for q in links:
+        if q.a[0] == q.b[0] == "d":
+            strips.union(q.a, q.b)
+    fed = defaultdict(lambda: {PD: [], ND: []})
+    for g in gates:
+        a, b = strips.find(("d", g.a)), strips.find(("d", g.b))
+        if a != b:
+            fed[a][int(lab[g.a])].append(g.metal)
+            fed[b][int(lab[g.a])].append(g.metal)
+    to, at = defaultdict(set), {}
+    for q in links:
+        if q.a[0] == "m" and q.b[0] == "d" and q.a not in known:
+            to[q.a].add(strips.find(q.b))
+            at.setdefault(q.a, q.site)
+    out, feeds = [], {}
+    for m, ends in to.items():
+        v = {k: Counter(g for t in ends if t in fed for g in fed[t][k] if g != m[1]) for k in (PD, ND)}
+        feeds[m] = v
+        p, n = (sum(min(q, most) for q in v[k].values()) for k in (PD, ND))
+        if max(p, n) < max(least, ratio * min(p, n)) or len(v[PD if p > n else ND]) < wires or v[PD].total() + v[ND].total() < work * own[m[1]]:
+            continue
+        ev = Evidence("inferred", 0.95, f"its own contacts feed {v[PD].total()} PMOS on {len(v[PD])} gate wires and {v[ND].total()} NMOS on "
+                                       f"{len(v[ND])}: {'power' if p > n else 'ground'} line")
+        out += [Link(rails[0] if p > n else rails[1], m, ev.conf, at[m], ev) for _ in range(max(p, n) - min(p, n))]
+    found = {q.b: q.a for q in out}
+    for m, v in feeds.items():
+        for rail, mine, other in ((rails[0], PD, ND), (rails[1], ND, PD)):
+            shared = {g for q, r in found.items() if r != rail for g in feeds[q][other]} & set(v[mine])
+            if m not in found and len(shared) >= pairs and 2 * len(v[mine]) > 3 * len(v[other]):
+                ev = Evidence("inferred", 0.95, f"on {len(shared)} gate wires it feeds the {'PMOS' if mine == PD else 'NMOS'} beside devices that a known "
+                                                f"supply feeds: the {'power' if rail == rails[0] else 'ground'} line")
+                out += [Link(rail, m, ev.conf, at[m], ev) for _ in shared]
+    return out
+
+
+def _no_strips(links, uf, one, other, *, least=3):
+    """{index of a link: why it is dropped}: contacts on areas that no strip can be, for they touch both supplies and more wires.
+
+    ``one``: metal known as a supply by other means, ``other``: metal that seems to be the opposite one. Next to the pads lie wells with transistors of their
+    own; where such a well is read as one large strip, all its wires would be joined. Which of its contacts are real is then
+    not known, so none counts. With only two wires on it, it may be a strip with one false contact: that is for the cut to decide."""
+    strips = UnionFind()
+    strips.p = dict(uf.p)
+    for q in links:
+        if q.a[0] == q.b[0] == "d":
+            strips.union(q.a, q.b)
+    on = defaultdict(list)
+    for i, q in enumerate(links):
+        if q.a[0] == "m" and q.b[0] == "d":
+            on[strips.find(q.b)].append(i)
+    out = {}
+    for at in on.values():
+        wires = {links[i].a for i in at}
+        if len(wires) >= least and wires & one and wires & other:
+            out.update({i: f"power and ground, for this area touches both and {len(wires) - 2} more wires: a well read as a strip" for i in at})
+    return out
+
+
+def _works_for(uf, gates, rails, supplies, *, least=4):
+    """[((wire, supply), why)]: wires in the net of a supply though they work ``least`` transistors or more: a wire of gates is no supply.
+
+    A single gate tied to a supply is common, for an input that is not used or a load that always conducts; a whole row is not.
+    ``supplies``: metal known as a supply, which may cross strips where it looks like a gate."""
+    n = Counter(g.metal for g in gates)
+    return [((("m", m), r), f"a wire that works {k} transistors to a supply") for m, k in sorted(n.items()) for r in rails
+            if k >= least and ("m", m) not in supplies and uf.find(("m", m)) == uf.find(r)]
+
+
 def _contradictions(uf, lab, gates, rails, skip):
     """Pairs of conductors that cannot be one net, judged by the inverters around them."""
     vdd, gnd = (uf.find(r) for r in rails)
@@ -819,10 +905,12 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
     unseen = [s for s in live if s.kind == "cover" and int(lab[s.a]) in shown and plain_to_see.nothing(s.box, s.axis)]
     live = [s for s in live if not any(s is q for q in unseen)]
     for s in live:                                          # wire ends are contacts beyond doubt
-        if s.kind in ("end", "cover"):
+        if s.kind in ("end", "cover") and not s.learned:
             top[part.find(uf.find(("d", s.a)))] = 130.0
     for s in live:
-        if s.kind in ("end", "cover"):
+        if s.kind == "cover" and s.learned:
+            contact(s, Evidence("inferred", _learned(s), s.why))
+        elif s.kind in ("end", "cover"):
             contact(s, Evidence("image", 0.95 if s.kind == "end" and s.contact else s.conf, s.why))
     # A strip that reaches only just past a wire was drawn that long to enclose a contact.
     st, uses = seg.stats, defaultdict(int)
@@ -899,6 +987,8 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
             links.append(Link(("m", m or s.metal), ("d", s.a), 0.88, s, Evidence("image", 0.88, "strip and wire end at each other" if m else
                               ENDS_THERE)))
             s.wrapped = True
+        elif s.learned:
+            contact(s, Evidence("inferred", _learned(s), "to the model trained on this photograph the oxide is opened around the wire here"))
         elif s.dark is not None:                             # the metal itself shows its contact windows
             if s.dark >= DARK_CONTACT:
                 contact(s, Evidence("image", min(0.95, 0.5 + s.dark / 70), f"the metal is {s.dark:.0f} levels darker here, as over a contact window"))
@@ -984,6 +1074,16 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
             gates = [g for g in gates if g is not s]
             links.append(Link(("d", s.a), ("d", s.b), s.conf, s))
 
+    lines, no_strips, sure = [], {}, {VDD: set(), GND: set()}
+    if seg.opened is not None:                               # a chip read by its oxide; elsewhere contacts to the body name the supplies
+        lines = _feeders(links, gates, lab, uf, (VDD, GND), {("m", m) for m in raw.supplies})
+        links += lines
+        weaker = _feeders(links, gates, lab, uf, (VDD, GND), set(), least=4, work=1, wires=3)
+        sure, likely = ({rail: {("m", m) for m, q in raw.supplies.items() if q.ground == (rail is GND)} | {q.b for q in found if q.a == rail}
+                         for rail in (VDD, GND)} for found in (lines, weaker))
+        for one, other in ((VDD, GND), (GND, VDD)):
+            no_strips |= _no_strips(links, uf, sure[one], likely[other])
+
     # Conductors already merged (split strips) act as one node.
     base = dict(uf.p)
     canon = lambda k: uf0.find(k) if k[0] != "s" else k      # noqa: E731
@@ -991,8 +1091,9 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
     uf0.p = dict(base)
     where = lambda q: q.site.box if hasattr(q.site, "box") else (*q.site, *q.site)   # noqa: E731
     plain = [Link(canon(q.a), canon(q.b), q.conf, q.site, q.ev) for q in links]
-    cut, _ = min_cut(plain, VDD, GND)
-    reason = {i: "power and ground" for i in cut}
+    rest = [i for i in range(len(links)) if i not in no_strips]
+    cut, _ = min_cut([plain[i] for i in rest], VDD, GND)
+    reason = no_strips | {rest[i]: "power and ground" for i in cut}
     fixed_gates, stuck = gates, set()
     pads = find_pads(f.metal, raw.metal_lbl, f.balls)
     for left in reversed(range(max_rounds)):
@@ -1009,6 +1110,8 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
         supply = _pad_rails(uf, lab, gates, pads, (VDD, GND))
         ruled = _apply_rules(uf, lab, gates, kept, todo, (VDD, GND))
         found = _contradictions(uf, lab, gates, (VDD, GND), stuck)
+        if seg.opened is not None:
+            found += [q for q in _works_for(uf, gates, (VDD, GND), sure[VDD] | sure[GND]) if q[0] not in stuck]
         if not found:
             break
         ok = {id(q) for q in kept}
@@ -1036,7 +1139,7 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
         d.issues.append(Issue("contradiction", "two outputs are joined by strong evidence only; a transistor may be misread",
                               gates_box(gates, u, v)))
     raw.links = kept + supply + ruled
-    for q in supply:
+    for q in supply + list({q.b: q for q in lines if any(q is k for k in kept)}.values()):
         d.issues.append(Issue("inferred_supply", q.ev.note, where(q)))
     for s in raw.sites:
         s.contact = 0.0

@@ -11,17 +11,18 @@ from __future__ import annotations
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
 
-from ..imaging.features import Features
+from ..imaging.features import Features, wire_width
 from .cracked import crumbs_at, one_piece
 from .hooks import hooked
 from .lengthwise import line_across, passages
 from .plates import folded_loads, plate_gates
 from .polarity import wire_ends
+from . import rims, steps
 from .repeat import metal_twins
 from .skin import DARK_CONTACT, DARK_END, SHORT, beside_window, body_straps, capped, contact_windows, opened_windows, lone_bars, nearest_region, strip_ends
 from .slanted import slanted
@@ -31,7 +32,7 @@ from .underpass import lines_up, narrows
 from ..segmentation.metalgate import DIFF, ND, NF, PD, PF, Segmentation, bare_between
 from ..segmentation.contacts import edge_lines
 from ..segmentation.repair import _tips
-from ..segmentation.channels import open_stretches, widths_over_thin_oxide
+from ..segmentation.channels import open_stretches, straight_bars, widths_over_thin_oxide
 from ..segmentation.wells import gate_widths
 from ..segmentation.supply import find_supplies, given_supplies, strip_edges
 
@@ -59,6 +60,10 @@ class Site:
     length: float = 0.0       # of the channel, where it is longer than the box because it is folded
     dark: float | None = None  # how much darker the metal is here than around, if its surface shows contact windows (skin.py)
     narrow: bool = False      # narrower than any gate of this chip is drawn, on a chip whose oxide can be read
+    rim: float | None = None  # from about -1 to 1: does it look like metal in an opening of the oxide to the model of rims.py?
+    learned: bool = False     # a contact for which only that model speaks
+    lined: bool = False       # dark lines run across the metal at both ends of the strip, on a photograph where that tells a contact
+    reach: float = 0.0        # above 0: the opening goes on past the strip as at the gates of this chip, not as at its contacts (steps.py)
 
 
 @dataclass
@@ -75,6 +80,7 @@ class Raw:
     fed: list = field(default_factory=list)       # (metal, tile, window): long contacts inside diffusion
     hooks: list = field(default_factory=list)     # (metal, tile, is it ground?, place, text): gate wires that end as a supply pin, see hooks.py
     paired: list = field(default_factory=list)    # (metal, tile, place, text): contacts that the other half of a transmission gate asks for, see drivers.py
+    strips: list = field(default_factory=list)    # (region, class, text): read wrong, as the lines across the wire beside it show
     tied: list = field(default_factory=list)      # (metal, is it ground?, place, text): wires that have to be a supply, see drivers.py
 
 
@@ -658,7 +664,7 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
             site = Site("", c, a, b, tuple(map(int, box)), ax, (l, h), (lo, ho), 0.0)
             wide = across(site)
             gate = drawn[0] <= wide <= drawn[1]
-            site.why = f"{wide:.0f} px of metal over thin oxide: " + ("a gate" if gate else "a contact, the gates of this chip are "
+            site.why = f"{wide:.0f} px {THIN_BELOW}: " + ("a gate" if gate else "a contact, the gates of this chip are "
                                                                       f"{drawn[0]} to {drawn[1]} px wide")
             site.narrow = wide < drawn[0]
             judged[g].append((site, o if gate else -o, 2, p1 - p0 + 1))
@@ -721,7 +727,7 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
             elif wide <= drawn[1]:
                 z, sure, site.why = -0.9, True, f"{wide:.0f} px of metal, as wide as the gates of this chip are drawn"
             if z < 0 and seg.opened is not None and (o := opening(seg.opened, ml, c, box)) > 0 and not _part_of(box, ax, open_gates.get(c, ())):
-                z, sure, site.why = max(o, 0.5), True, "over thick oxide, which no gate works through: the metal only crosses"
+                z, sure, site.why = max(o, 0.5), True, THICK_BESIDE + ", which no gate works through: the metal only crosses"
         judged[g].append((site, z, 2 if sure else 1 if votes else 0, p1 - p0 + 1))
     sites, same, slivers = [], [], []
     behind = _behind_cracks(r, lab, seg.stats) if f.marks is not None else {}
@@ -744,8 +750,11 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
             same += [(s.a, t.a) for t in parts if t.a != s.a] + [(s.b, t.b) for t in parts if t.b != s.b]
             s.box = tuple(f_(t.box[k] for t in parts) for k, f_ in enumerate((min, min, max, max)))
         sites.append(s)
+    strokes, as_gate, strips = None, None, []
     if drawn and seg.opened is not None:
         sites = [s for s in sites if not crumb(s, sites, drawn[0] * NARROWEST)]
+        strokes = steps.Lines(f.lab, ml)
+        as_gate = _ask_lines(strokes, ml, sites, lambda s: across(s) < drawn[0])
         for s in [s for s in sites if s.kind == "cross" and opening(seg.opened, ml, s.metal, s.box) >= -OPENED]:
             n = edges_in_line(seg.tiles, s, seg.thick)
             if n == 0:
@@ -816,12 +825,30 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
         ties = find_ties(f, seg, ml, ms, sites)
     else:
         ties = _read_skin(seg, ml, ms, sites, drawn, across if drawn else None)
+        if seg.opened is not None:
+            thin = (lambda s: across(s) < drawn[0]) if drawn else lambda s: s.narrow or across(s) < min_gate_metal
+            score, tells = _ask_rims(f, seg, ml, sites, thin, strokes)
+            for s in rim_windows([s for s in sites if not s.lined], seg.thick):
+                s.tip, s.dark = False, 0.0
+                s.why += "; a short stretch at the rim of an opening that serves another region"
+            if score is not None:
+                sites += contacts_led(f, seg, ml, sites, score, thin, {m for m, _, _ in ties}, drawn[0] if drawn else min_gate_metal)
+                if strokes is not None:
+                    strips, more = told_by_lines(f, seg, ml, sites, strokes, as_gate, score, tells, across, drawn)
+                    sites += more
+                    if as_gate is not None:
+                        strips += field_by_tails(seg, ml, sites, as_gate)
+            strips = strips or []
+            strips += [q for q in too_thick(seg, wire_width(f.metal)) if q[0] not in {t for t, _, _ in strips}]
+            strips += field_goes_on(sites, lab, strips)
     return Raw(ml, ms, sites, ties, thr, [], vals, same, rails, fed(windows, seg, ml) if window_links else [],
-               hooked(seg, f.metal, ml, sites) if f.marks is not None else [])
+               hooked(seg, f.metal, ml, sites) if f.marks is not None else [], strips=strips)
 
 
 LONGEST_PAD = 5          # a contact is at most this many times as long as the narrowest gate is wide
 PAST_GATE = 1.5          # a gate and its opening go on past the channel by at most this many widths of the narrowest gate
+THICK_BESIDE = "over thick oxide"
+THIN_BELOW = "of metal over thin oxide"
 OPENED = 0.2             # from here on the oxide below the metal counts as thin (oxide.around_metal)
 
 
@@ -878,6 +905,275 @@ def across_rims(tiles, lab, thick, r, stats, *, rim=(5, 11), least=8, sure=0.3, 
     return [(a, b) for (a, b), q in pairs.items()
             if sum(int(r.length[i]) for i in q) >= least and max(ends_alone(a, b, q), ends_alone(b, a, q)) < ends
             and not beside_each_other(a, b, r.axis[q[0]])]
+
+
+def stops_here(ml, site, *, near=10, far=16, aside=12, most=0.1):
+    """[(rows behind, along the wire)] of the ends at which the metal of this crossing stops at the strip or just behind it.
+
+    A wire that only bends goes on beside its end and does not count.
+    """
+    x0, y0, x1, y1 = site.box if site.axis == 1 else (site.box[1], site.box[0], site.box[3], site.box[2])
+    m = ml if site.axis == 1 else ml.T
+    out = []
+    for rows, end in ((slice(max(y0 - far, 0), max(y0 - near, 0)), slice(max(y0 - far, 0), y0 + aside)),
+                      (slice(y1 + near, y1 + far), slice(max(y1 - aside, 0), y1 + far))):
+        behind, wide = m[rows, x0:x1], m[end, max(x0 - aside, 0):x1 + aside]
+        if behind.size and (behind == site.metal).mean() < most and not (wide[:, :aside] == site.metal).any() and not (wide[:, -aside:] == site.metal).any():
+            out.append((rows, slice(x0, x1)))
+    return out
+
+
+def stops_inside(tiles, lab, ml, site, **how):
+    """Does the metal of this crossing stop at one of its ends, with the same kind of diffusion behind it?
+
+    A wire, and a gate as well, has no purpose there without a contact.
+    """
+    a = tiles if site.axis == 1 else tiles.T
+    for q in stops_here(ml, site, **how):
+        t = a[q]
+        t = t[t > 0]
+        if len(t) and lab[int(np.bincount(t).argmax())] == lab[site.a]:
+            return True
+    return False
+
+
+LINES_OF_GATE = 3.0         # least score of steps.learn for a gate of which only the lines across its metal speak
+
+
+def _ask_lines(lines, ml, sites, narrow, *, sure=0.8, enough=LINES_OF_GATE, conf=0.85):
+    """Metal as wide as a gate over oxide that looks thick beside it: a gate all the same if its opening goes on past the strip.
+
+    Returns what steps.learn does."""
+    place = lambda s: (s.box, s.metal, s.axis)               # noqa: E731
+    crossing = [s for s in sites if s.kind == "cross"]
+    score = steps.learn(lines, [place(s) for s in sites if s.kind == "gate" and s.conf > sure],
+                        [place(s) for s in crossing if narrow(s) and (s.tip or stops_here(ml, s))])
+    if score is None:
+        return None
+    for s in crossing:
+        s.reach, before, behind = score(*place(s))
+        if s.reach >= enough and s.why.startswith(THICK_BESIDE):
+            s.kind, s.conf = "gate", min(s.conf, conf)
+            s.why = (f"as wide as a gate, and dark lines across the metal show an opening that goes on {before} and {behind} px past "
+                     "the strip, as at the gates of this chip")
+    return score
+
+
+def rim_windows(sites, thick, *, short=16, limit=0.2):
+    """Windows no longer than the rim of an opening is wide, below which the program looked for a region with thick oxide.
+
+    There the wire just comes out of an opening that serves another region. On the CD4046, for which a photograph without
+    metal shows the truth, 5 of 32 such windows were open, but 62 of 65 as short ones on regions with thin oxide.
+    """
+    return [s for s in sites if s.kind == "cover" and max(s.box[2] - s.box[0], s.box[3] - s.box[1]) <= short and thick[s.a] > limit]
+
+
+def _ask_rims(f, seg, ml, sites, narrow, lines=None, *, sure=0.8, thick=0.3, clear=0.4):
+    """Let the model that learned the look of openings on this photograph (rims.py) judge every contact, and narrow wires over strips.
+
+    Returns its score and the kinds of diffusion on which lines at both ends of a strip tell a contact (steps.ends_tell)."""
+    over = [s for s in sites if s.kind == "cross" and not s.plain and seg.label[s.a] == seg.label[s.b] and DIFF[seg.label[s.a]]]
+    place = lambda s: (s.box, s.metal, s.axis)               # noqa: E731
+    covers = [s for s in sites if s.kind == "cover"]
+    for s in over:                                           # a wire that ends here serves this strip; a gate may end behind its channel
+        s.tip = s.tip or bool(narrow(s) and stops_here(ml, s))
+    ends = [s for s in covers if "metal ends here" in s.why or rims.stops(ml, s.box, s.metal)] + [s for s in over if s.tip]
+    opened = [place(s) for s in sites if s.kind == "gate" and s.conf > sure] + [place(s) for s in ends]
+    closed = [place(s) for s in over if not s.tip and s.reach <= 0 and (s.dark or 0) < DARK_CONTACT and opening(seg.opened, ml, s.metal, s.box) > thick]
+    score = rims.learn(f.lab, f.metal, ml, seg.opened, opened, closed)
+    if score is None:
+        return None, ()
+    for s in over + covers:
+        s.rim = score(*place(s))
+    strip = lambda s: (_along_strip(seg.stats, s), s.metal, s.axis)       # noqa: E731
+    tells = () if lines is None else [c for c in (PD, ND) if steps.ends_tell(
+        lines, [strip(s) for s in over + covers if seg.label[s.a] == c and s.rim > clear and (s.dark or 0) >= (DARK_END if s.kind == "cover" else DARK_CONTACT)],
+        [strip(s) for s in over if seg.label[s.a] == c and s.rim < rims.LINED and not s.tip and (s.dark or 0) < DARK_CONTACT])]
+    for s in over + covers:
+        lined = s.lined = seg.label[s.a] in tells and s.rim > rims.LINED and narrow(s) and bool(lines.at_ends(*strip(s)))
+        by = "stop" if s.kind == "cross" and s.tip else "end" if any(s is t for t in ends) else \
+            "dark" if s.kind == "cross" else "shown" if seg.shown else "window"
+        held = s.tip or (s.dark or 0) >= (DARK_END if s.kind == "cover" else DARK_CONTACT)
+        if held and s.rim < rims.AGAINST[by] and not lined:
+            s.tip, s.dark = False, 0.0
+            s.why += f"; no opening beside the metal to the model trained on this photograph ({s.rim:.2f})"
+        elif not held and s.kind == "cross" and (lined or s.rim >= rims.SURE_OPEN and narrow(s)):
+            s.learned = True
+    return score, tells
+
+
+def _along_strip(stats, s):
+    """The box of a site, along the wire as long as the strip beside it: that of a window is only the window."""
+    if s.kind != "cover":
+        return s.box
+    k, box, t = 0 if s.axis == 1 else 1, list(s.box), stats[s.a]
+    box[1 - k], box[3 - k] = int(t[1 - k]), int(t[1 - k] + t[3 - k])
+    return tuple(box)
+
+
+def _kind_of_row(stats, lab, t, k, *, far=150, share=0.7):
+    """The kind of diffusion in the row of strips that region ``t`` lies in, which all begin and end with it; else that of its well.
+
+    ``k``: the axis along the strips, 0 for x."""
+    a, z = stats[t, k], stats[t, k] + stats[t, k + 2]
+    lo, hi = stats[:, k], stats[:, k] + stats[:, k + 2]
+    both = np.minimum(hi, z) - np.maximum(lo, a)
+    near = np.maximum(stats[:, 1 - k] - stats[t, 1 - k] - stats[t, 3 - k], stats[t, 1 - k] - stats[:, 1 - k] - stats[:, 3 - k]) <= far
+    row = near & DIFF[lab].astype(bool) & (both >= share * (z - a)) & (both >= share * (hi - lo))
+    row[[0, t]] = False
+    n = np.bincount(lab[row], minlength=4)
+    return PD if n[PD] > n[ND] else ND if n[ND] > n[PD] else ND if lab[t] == PF else PD
+
+
+def told_by_lines(f, seg, ml, sites, lines, as_gate, score, tells, width, drawn, *, widest=60, thin=(3, 10), long=(1.0, 1.5), whole=0.7):
+    """What the dark lines across the wires tell where the colours told nothing: (strips, contacts).
+
+    Under thick oxide a strip can have the colour of the field. But only a channel has an opening that goes on past both ends
+    of what lies beside the wire by the distances of this chip, and where ``tells`` says so, only a contact has lines right at
+    both ends. ``strips``: [(region, class, why)], regions read as field that such a wire runs along; one narrower than
+    ``thin[1]`` px may be the rim of an opening and counts only beside a gate with a strip as long on its other side; then what
+    lies behind that rim and is as long belongs to the strip as well. ``contacts``: sites on strips read right.
+    ``long``: least length of such a contact and of such a gate, in widths of the narrowest gate; what is shorter is the end
+    of an opening that serves another strip."""
+    region, lab, st, strips, contacts = nearest_region(seg.tiles, 14), seg.label, seg.stats, {}, []
+    held = {}
+    for s in sites:
+        if s.kind in ("gate", "end") or holds_contact(s):
+            held.setdefault(s.metal, []).append(s.box)
+    for bar in straight_bars(f.metal):
+        k = 0 if bar.along == 1 else 1
+        R, M, T = (region, ml, seg.tiles) if k == 0 else (region.T, ml.T, seg.tiles.T)
+        at = np.arange(bar.start, bar.start + len(bar.low))
+        side = [R[at, np.clip(e, 0, R.shape[1] - 1)] for e in (bar.low - 5, bar.high + 5)]
+        for way, mine, other in ((-1, side[0], side[1]), (1, side[1], side[0])):
+            for t in np.unique(mine[mine > 0]).tolist():
+                if t in strips or DIFF[lab[t]] and lab[t] not in tells:
+                    continue
+                i = np.flatnonzero(mine == t)
+                a, z = int(i[0]), int(i[-1]) + 1
+                if z - a < max(long[0] * drawn[0], whole * st[t, 3 - k]) or len(i) < 0.8 * (z - a) or not thin[0] <= st[t, 2 + k] <= widest:
+                    continue
+                lo, hi = int(np.median(bar.low[a:z])), int(np.median(bar.high[a:z])) + 1
+                box = (lo, int(at[a]), hi, int(at[z - 1]) + 1) if k == 0 else (int(at[a]), lo, int(at[z - 1]) + 1, hi)
+                m = int(np.bincount(M[at[a:z], (lo + hi) // 2]).argmax())
+                if not m or (v := score(box, m, int(k == 0))) <= rims.LINED:
+                    continue
+                w = width(Site("", m, 0, 0, box, int(k == 0), (0, 0), (False, False), 0.0))
+                if w < drawn[0]:
+                    c = lab[t] if DIFF[lab[t]] else _kind_of_row(st, lab, t, 1 - k)
+                    if c not in tells or st[t, 2 + k] < thin[1] and not DIFF[lab[t]] or not lines.at_ends(box, m, int(k == 0)):
+                        continue
+                    if not DIFF[lab[t]]:
+                        strips[t] = c, "read as field, but the lines across the wire beside it are those of a contact"
+                    elif not any(q[0] < box[2] and box[0] < q[2] and q[1] < box[3] and box[1] < q[3] for q in held.get(m, ())):
+                        contacts.append(Site("cover", m, t, t, box, int(k == 0), (0, 0), (False, False), 0.0, rim=v, learned=True, lined=True,
+                                             why="lines run across the wire at both ends of the strip, as at the contacts of this photograph"))
+                elif as_gate is not None and not DIFF[lab[t]] and z - a >= long[1] * drawn[0] and w <= drawn[1] and as_gate(box, m, int(k == 0))[0] >= LINES_OF_GATE:
+                    o = other[a:z]
+                    o = [int(u) for u in np.unique(o[o > 0]) if DIFF[lab[u]] and _as_long(st, u, t, 1 - k)]
+                    if st[t, 2 + k] >= thin[1] or o:
+                        c = int(lab[o[0]]) if o else _kind_of_row(st, lab, t, 1 - k)
+                        strips[t] = c, "read as field, but the lines across the wire beside it are those of a gate: source or drain"
+                        middle, x = int(at[(a + z) // 2]), int(st[t, k] if way < 0 else st[t, k] + st[t, k + 2] - 1)
+                        behind = T[middle, np.clip(x + way * np.arange(1, 10), 0, T.shape[1] - 1)]
+                        u = next((int(q) for q in behind if q > 0 and q != t), 0)
+                        if u and not DIFF[lab[u]] and u not in strips and _as_long(st, u, t, 1 - k) and st[u, 2 + k] <= widest:
+                            strips[u] = c, "read as field, but it goes on behind the rim of the opening of a gate: source or drain"
+    return [(t, c, why) for t, (c, why) in strips.items()], contacts
+
+
+def field_by_tails(seg, ml, sites, as_gate, *, beside=6, least=15, past=6):
+    """[(region, class, why)]: regions read as n+ beside the tail of a gate, past its strip. The drawing rules let only field lie there.
+
+    A gate and its opening go on past the strip, for else the channel would leak around its end; more diffusion beside that
+    tail would make a second channel. Only gates count whose opening goes on at both ends by the distance drawn on this
+    chip, taken from the place itself or, where dirt has cut the strip to pieces, from the whole length of its strips. On
+    the CD4046, for which the type of the silicon is known, 49 of 50 such regions were p silicon. Beside a gate between
+    p+ strips the field is the n silicon of the chip itself. It does not hold for regions read as p+: there the diffusion
+    reaches some px beyond the opening."""
+    region, lab, st, out, works, drawn = nearest_region(seg.tiles, 14), seg.label, seg.stats, {}, set(), []
+    for s in sites:
+        if s.kind != "gate":
+            continue
+        k = 1 if s.axis == 1 else 0                          # the wire runs along this axis
+        whole, on = list(s.box), [t for t in (s.a, s.b) if t]
+        if on:
+            whole[k], whole[k + 2] = int(min(st[t, k] for t in on)), int(max(st[t, k] + st[t, k + 2] for t in on))
+        for box in dict.fromkeys((tuple(s.box), tuple(whole))):
+            if (reach := as_gate.as_drawn(box, s.metal, s.axis)) is not None:
+                drawn.append((s, k, box, reach, NF if on and lab[on[0]] == PD else PF))
+                works |= {s.a, s.b}
+    for s, k, box, reach, field_ in drawn:
+        for way, far in ((-1, reach[0]), (1, reach[1])):
+            along = int(box[k] - 0.6 * far if way < 0 else box[k + 2] + 0.6 * far)
+            for across in (s.box[1 - k] - beside, s.box[3 - k] + beside):
+                y, x = (along, across) if k == 1 else (across, along)
+                t = int(region[y, x]) if 0 <= y < region.shape[0] and 0 <= x < region.shape[1] else 0
+                if t and t not in works and lab[t] == ND and st[t, k + 2] >= least and (
+                        st[t, k] + st[t, k + 2] <= box[k] + past if way < 0 else st[t, k] >= box[k + 2] - past):
+                    out[t] = field_, "read as n+, but it lies beside the tail of a gate, past the strip: field"
+    return [(t, c, why) for t, (c, why) in out.items()]
+
+
+def too_thick(seg, wire, *, times=5.5, around=40):
+    """[(region, class, why)]: regions read as diffusion that are thicker than diffusion is ever drawn, ``times`` as thick as a wire.
+
+    Diffusion is slow and leaks, so away from metal it is drawn as a strip. On the CD4046, for which the type of the silicon
+    is known, a guard band of p+ is the thickest at 4.8 widths of a wire; two regions read as p+ at 13 and 17 widths are n."""
+    lab, st, out = seg.label, seg.stats, []
+    for t in np.flatnonzero(DIFF[lab].astype(bool) & (np.minimum(st[:, 2], st[:, 3]) >= times * wire)):
+        x, y, w, h = (int(v) for v in st[t, :4])
+        piece = np.pad((seg.tiles[y:y + h, x:x + w] == t).astype(np.uint8), 1)
+        thick = 2 * float(cv2.distanceTransform(piece, cv2.DIST_L2, 3).max())
+        if not wire or thick < times * wire:
+            continue
+        near = np.unique(seg.tiles[max(y - around, 0):y + h + around, max(x - around, 0):x + w + around])
+        near = near[(near > 0) & (near != t)]
+        n = np.bincount(lab[near], minlength=4)
+        out.append((int(t), NF if n[PD] > n[ND] else PF,
+                    f"read as diffusion, but {thick:.0f} px thick, {thick / wire:.0f} times the width of a wire: field"))
+    return out
+
+
+def field_goes_on(sites, lab, strips):
+    """[(region, class, why)]: n+ on the other side of a wire that only crosses the field told in ``strips``: the same field.
+
+    A wire over thin oxide may lie on a strip that ends below it, so it does not count."""
+    told, out = {t: c for t, c, _ in strips if c in (NF, PF)}, []
+    pairs = [(s.a, s.b) for s in sites if s.kind == "cross" and THIN_BELOW not in s.why and s.a != s.b]
+    while more := {v: told[u] for a, b in pairs for u, v in ((a, b), (b, a)) if u in told and v not in told and v and lab[v] == ND}:
+        told.update(more)
+        out += [(v, c, "read as n+, but a wire only crosses between it and the field beside the tail of a gate: field") for v, c in more.items()]
+    return out
+
+
+def _as_long(stats, a, b, k, *, tol=8):
+    """Do two regions begin and end at the same places along axis ``k``?"""
+    return abs(stats[a, k] - stats[b, k]) <= tol and abs(stats[a, k] + stats[a, k + 2] - stats[b, k] - stats[b, k + 2]) <= tol
+
+
+def contacts_led(f, seg, ml, sites, score, narrow, tied, drawn, *, near=8):
+    """Contacts on narrow wire for which no outline spoke: the model led along every wire (rims.led_along) sees an opening there.
+
+    Not where a gate or a contact of the same wire is known. The strips on both sides have to be of one kind of diffusion."""
+    held, region, out = {}, nearest_region(seg.tiles, 14), []
+    for s in sites:
+        if s.kind in ("gate", "end") or holds_contact(s):
+            held.setdefault(s.metal, []).append(s)
+    for m, box, axis, v in rims.led_along(score, f.metal, ml):
+        s = Site("cover", m, 0, 0, box, axis, (0, 0), (False, False), 0.0, rim=v, learned=True,
+                 why="to the model trained on this photograph the oxide is opened around the wire here")
+        if m in tied or not narrow(s) or any(
+                past_channel(g, box, round(drawn), round(PAST_GATE * drawn)) if g.kind == "gate" else
+                g.box[0] - near < box[2] and box[0] < g.box[2] + near and g.box[1] - near < box[3] and box[1] < g.box[3] + near for g in held.get(m, ())):
+            continue
+        out += [replace(s, a=t, b=t) for t in beside_window(box, axis, region, seg.label)]
+    return out
+
+
+def holds_contact(s):
+    """Is this place over diffusion taken as a contact?"""
+    return s.learned or s.tip or (s.dark or 0) >= (DARK_END if s.kind == "cover" else DARK_CONTACT)
 
 
 def past_channel(gate, box, beside, past, *, flare=14):
@@ -939,6 +1235,8 @@ def _read_skin(seg, ml, ms, sites, drawn, across=None, *, wire=16.5, inside=8, a
     for s in sites:
         if s.kind == "gate" and s.metal in tied and seg.opened is None:
             s.kind, s.conf, s.why = "cross", 0.9, "below a strap that ties the source to its body"
+        if seg.opened is not None and s.kind == "cross" and not s.plain and seg.label[s.a] == seg.label[s.b] and DIFF[seg.label[s.a]]:
+            s.tip = s.tip or stops_inside(seg.tiles, seg.label, ml, s)
         if s.kind in ("cross", "end", "cover"):
             if s.kind != "cover" or seg.opened is None:      # those are known by what lies around the metal's end already
                 s.dark = 0.0

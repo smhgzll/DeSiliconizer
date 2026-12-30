@@ -264,6 +264,10 @@ def recognise(d: Design) -> Logic:
                     lg.raw[n] = Drive(n, say(dr.on1), say(dr.on0), dr.transistors, contention=dr.contention)
                 else:
                     lg.raw[n] = literal_drive(dr, tr, d, {**strong, **{i: 0 for i in lg.inputs}})
+            wrong = _no_gate(n, lg.raw[n], tr) if k in ("static", "tristate") else ""
+            if wrong:
+                k = lg.kinds[n] = "unresolved"
+                del lg.raw[n]
             if not loads[n] and n not in strong and k not in ("conflict", "latch"):
                 if len(c.nets) > 1:
                     continue                           # internal stack node, no gate listens
@@ -280,7 +284,7 @@ def recognise(d: Design) -> Logic:
             elif k == "conflict":
                 d.issues.append(Issue("drive_conflict", f"net n{n} can be tied to both rails at once", refs=[n]))
             elif k == "unresolved":
-                d.issues.append(Issue("unresolved_logic", f"net n{n}: too many inputs or paths for exact analysis", refs=[n]))
+                d.issues.append(Issue("unresolved_logic", f"net n{n}: {wrong or 'too many inputs or paths for exact analysis'}", refs=[n]))
             elif k == "floating":
                 d.issues.append(Issue("undriven_net", f"net n{n} drives {loads[n]} gate(s) but has no path to a rail", refs=[n]))
             elif k in ("pullup", "pulldown"):
@@ -299,6 +303,20 @@ def recognise(d: Design) -> Logic:
     d.meta["net_kinds"] = dict(tally)
     d.meta["weak_loads"] = sorted(q.load for q in strong.values() if q.load is not None)
     return lg
+
+
+def _no_gate(n, dr, tr):
+    """Why this driver, though it reaches both rails, cannot be a gate that somebody drew; empty if it can be one."""
+    if n in dr.inputs:
+        return "its value depends on itself and it is no latch; one of the connections here must be wrong"
+    if dr.load is None and len({tr[i].type for i in dr.transistors}) < 2:
+        return "transistors of one type alone lead to both rails; one of the connections here must be wrong"
+    between = {}
+    for t in (tr[i] for i in dr.transistors):
+        between.setdefault((t.gate, frozenset((t.source, t.drain))), set()).add(t.type)
+    if any(len(types) > 1 and len(ends) > 1 for (_, ends), types in between.items()):
+        return "one wire switches an n and a p transistor between the same two nets, so one of them always conducts; one of the connections here must be wrong"
+    return ""
 
 
 def _forced(s, m, alias):

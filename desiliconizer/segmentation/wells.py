@@ -268,7 +268,7 @@ def gate_widths(widths, *, lo=8, hi=60, most=0.35, few=100, share=0.12):
     v = np.asarray([q for q in widths if lo <= q < hi])
     if len(v) < few:
         return None
-    n = np.convolve(np.bincount(np.round(v).astype(int), minlength=hi + 1).astype(float), np.ones(3) / 3, "same")
+    n = np.convolve(np.bincount(np.round(v).astype(int), minlength=hi + 1).astype(float), (0.25, 0.5, 0.25), "same")
     best = None
     for k in range(lo + 2, hi - 4):
         a, b = n[lo:k].max(), n[k + 1:].max()
