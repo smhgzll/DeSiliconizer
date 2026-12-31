@@ -8,7 +8,7 @@ polysilicon or several metal layers need a new extractor, see [Architecture](ARC
 
 Being supported does not mean that the result is good. Only the UM66T has been read completely so far. On an RCA CD4035A
 the program finds about 210 transistors and 37 gates, but the chip does not run in simulation yet. On nine other chips of the
-same technology it finds 18 complete gates at most, and on four of them none, see [Benchmarks](BENCHMARKS.md#other-real-chips).
+same technology it finds 21 complete gates at most, and on four of them none, see [Benchmarks](BENCHMARKS.md#other-real-chips).
 
 ## 1. Prepare the photograph
 
@@ -77,8 +77,10 @@ the list of issues:
 | Issue | Meaning | What to do |
 |---|---|---|
 | `uneven_types` | One type of transistor is nearly missing, so the wells were probably not found and the result is not to be trusted | Give colour samples, or **Region class** on a few regions |
+| `types_by_drawing` | p and n silicon look alike on this photograph. Which transistors are NMOS was inferred from how they are drawn, not seen | Compare a few with what you know of the chip; **Region class** on a region that is wrong |
 | `oxide_not_seen` | The photograph does not show where the oxide is open, without which no gate is found | Give colour samples |
 | `doubtful_polarity` | A block could as well have p and n, or diffusion and field, swapped | **Region class** on one or a few regions |
+| `inferred_crossunder` | A wire ends in a contact, and two outlines lead from there below other wires to another contact or a known strip. The strip itself was not read as diffusion | Follow both outlines in the photograph; they have to end at that contact |
 | `inferred_underpass` | A strip that looks like p field goes on as p+ at both ends and was read as one conductor | Check that its outline closes; it may be a resistor |
 | `inferred_polarity` | P or N was not clear from the colours and was chosen by a rule | Check one region, correct it with **Region class** |
 | `narrow_device` | Looks like a gate, but only a narrow piece is visible | Add it with **Gate / crossing** if it is one |

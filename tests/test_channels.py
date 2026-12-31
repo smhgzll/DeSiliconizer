@@ -151,35 +151,6 @@ def test_the_edge_of_the_die_is_substrate():
     assert rim(q) == 0 and rim(-q) > 0.9
 
 
-def halves():
-    """Wells in the lower half of a die, twenty wires with two gates each: (inside, score(wire, y, length))."""
-    inside = np.zeros((100, 100), bool)
-    inside[50:] = True
-    x = np.repeat(np.arange(20) * 40, 2)
-    return inside, lambda wire, y, long=60: wells.pairs_on_wires(np.c_[wire, x, y, np.full(40, 60) if np.isscalar(long) else long], inside)
-
-
-HIGH, LOW, FIRST = np.full(40, 100), np.full(40, 700), np.arange(40) % 2 == 0
-TWO_EACH = np.repeat(np.arange(1, 21), 2)
-
-
-def test_gates_on_one_wire_are_of_both_types():
-    inside, score = halves()
-    assert score(TWO_EACH, np.where(FIRST, HIGH, LOW)) > 5   # one above and one below on every wire
-    assert score(TWO_EACH, np.where(TWO_EACH % 2, HIGH, LOW)) < -5                   # as many of both, but every wire has two of a kind
-    assert score(np.ones(40, int), np.where(FIRST, HIGH, LOW)) == 0                  # forty gates have both types by chance
-    assert wells.pairs_on_wires(np.zeros((0, 4), int), inside) == 0
-
-
-def test_the_wider_transistor_of_a_pair_is_the_pmos():
-    _, score = halves()
-    y = np.where(FIRST, HIGH, LOW)
-    alike = score(TWO_EACH, y)
-    assert score(TWO_EACH, y, np.where(FIRST, 90, 40)) > alike + 5                   # the wide one outside the wells
-    assert score(TWO_EACH, y, np.where(FIRST, 40, 90)) < alike - 5
-    assert score(TWO_EACH, y, np.where(FIRST, 60, 55)) == alike                      # nearly alike: says nothing
-
-
 def test_several_rows_of_channels_make_a_well_where_no_colour_tells():
     q = np.zeros((400, 400), np.float32)
     free, dist = np.ones_like(q), np.full(q.shape, 5.0, np.float32)
@@ -201,6 +172,8 @@ def test_a_result_that_cannot_be_right_is_marked():
     assert kinds(2, 200) == kinds(187, 21) == ["uneven_types"]
     assert kinds(0, 0, 0) == ["oxide_not_seen"]
     assert signs_of_misreading([], None, np.ones((4, 4), np.uint8)) == []
+    (kind, text), = signs_of_misreading([], None, np.ones((4, 4), np.uint8), by_drawing=True)
+    assert kind == "types_by_drawing" and "inferred" in text
 
 
 # gate or contact: the width of the metal over thin oxide, and what lies beside a gate
@@ -297,17 +270,6 @@ def test_the_rarest_width_between_two_peaks_is_named_with_how_rare_it_is():
     assert wells.two_widths(widths + [k for k in range(8, 40) for _ in range(150)])[0] > wells.RARE_WIDTH      # all widths alike
     assert wells.two_widths([12] * 50) is None                                               # too few to say anything
     assert wells.two_widths([12] * 500) is None                                              # one width only
-
-
-def test_gates_are_listed_with_the_wire_they_hang_on():
-    metal, opened = np.zeros((300, 300), np.uint8), np.zeros((300, 300), np.float32)
-    metal[20:280, 40:60] = metal[20:280, 140:160] = metal[20:280, 220:232] = 1
-    metal[140:150, 40:160] = 1                                                               # the first two are one wire
-    for x0, x1 in ((40, 60), (140, 160), (220, 232)):
-        opened[30:120, x0:x1] = -1
-    q = channels.gates_on_wires(opened, metal, (16, 28))
-    assert len(q) == 2 and q[0][0] == q[1][0] and {int(v) for v in q[:, 1]} == {50, 150}
-    assert channels.gates_on_wires(opened, np.zeros_like(metal)).shape == (0, 4)
 
 
 def test_bars_looked_at_before_give_the_same_channels():

@@ -32,6 +32,7 @@ MEANING = {
     "inferred_region": "A region read as field holds a contact of a signal wire, so it was taken as diffusion",
     "inferred_strip": "A strip was followed into a place where its outline is too faint to be found on its own",
     "inferred_underpass": "A strip below wires joins two nets; its colour leaves open whether it is a wire or a resistor",
+    "inferred_crossunder": "A wire ends in a contact, and two outlines lead from there below other wires. The strip itself was not read as diffusion",
     "inferred_copy": "One region was read differently from the same region in all copies of its cell",
     "inferred_contact": "One half of a transmission gate has no contact to be seen; it is taken to join the wire above it, where the other half leads",
     "inferred_tie": "A gate wire without a driver has to be a supply, or the inverter that shares its contact could not work",

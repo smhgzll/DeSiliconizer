@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import breadth_first_order, maximum_flow
+from scipy.sparse.csgraph import breadth_first_order, connected_components, maximum_flow
 from scipy.spatial import cKDTree
 
 from ..imaging.features import Features
@@ -148,6 +148,51 @@ def min_cut(links, src, dst):
     side = np.zeros(n, bool)
     side[breadth_first_order(res, ids[src], return_predecessors=False)] = True
     return {i for i in range(len(links)) if side[e[i, 0]] != side[e[i, 1]]}, int(flow.flow_value)
+
+
+def _concluded_cut(links, src, dst, notes):
+    """The least-evidenced of the links with one of ``notes`` that part ``src`` from ``dst``; none if the others join them as well."""
+    seen = Evidence("manual", 1.0, "")
+    c, _ = min_cut([q if q.ev is not None and q.ev.note in notes else Link(q.a, q.b, q.conf, q.site, seen) for q in links], src, dst)
+    return c if all(links[i].ev is not None and links[i].ev.note in notes for i in c) else set()
+
+
+def _untangled(links, pairs, notes):
+    """{number of a link: the pair it was dropped for}: which of the links with one of ``notes`` have to go so that no pair is joined any more.
+
+    One wrong link often joins the outputs of many transistors to their gates. So first go those that part the most
+    pairs by themselves, and of equal ones the least-evidenced. Pairs that also hang together by what was seen are left."""
+    out, todo = {}, list(pairs)
+    soft = [i for i, q in enumerate(links) if q.ev is not None and q.ev.note in notes]
+    ids = {}
+    for q in links:
+        ids.setdefault(q.a, len(ids)), ids.setdefault(q.b, len(ids))
+    ends = np.array([(ids[q.a], ids[q.b]) for q in links]).reshape(-1, 2)
+    todo = [p for p in todo if p[0] in ids and p[1] in ids]
+
+    def nets(without):
+        on = np.ones(len(links), bool)
+        on[list(without)] = False
+        return connected_components(coo_matrix((np.ones(on.sum()), ends[on].T), (len(ids), len(ids))), directed=False)[1]
+    while todo:
+        now = nets(out)
+        todo = [p for p in todo if now[ids[p[0]]] == now[ids[p[1]]]]
+        tangled = {now[ids[p[0]]] for p in todo}
+        parts = []
+        for i in soft:
+            if i not in out and now[ends[i, 0]] in tangled:
+                n = nets([*out, i])
+                if apart := [p for p in todo if n[ids[p[0]]] != n[ids[p[1]]]]:
+                    parts.append((len(apart), -links[i].conf, i, apart[0]))
+        if not parts:
+            break
+        _, _, i, pair = max(parts, key=lambda q: q[:2])
+        out[i] = pair
+    for p in todo:
+        rest = [i for i in range(len(links)) if i not in out]
+        for i in _concluded_cut([links[i] for i in rest], *p, notes):
+            out[rest[i]] = p
+    return out
 
 
 def merge_links(uf, links, gates, *, certain=0.97):
@@ -770,6 +815,36 @@ def _works_for(uf, gates, rails, supplies, *, least=4):
             if k >= least and ("m", m) not in supplies and uf.find(("m", m)) == uf.find(r)]
 
 
+def _together(found, rails):
+    """[(supply, pairs)] of the wires that must be apart from the same supply, for supplies with several of them, those that work most first."""
+    out = [(r, [q for q in found if q[0][1] == r and q[1].startswith("a wire that works")]) for r in rails]
+    return [(r, sorted(g, key=lambda q: -int(q[1].split()[4]))) for r, g in out if len(g) > 1]
+
+
+def _own_gates(uf, gates, rails, skip):
+    """[((region, wire), why)]: transistors with one side joined to their own gate. Logic has no use for one: 3 of 1701 on the solved UM66T."""
+    ends = [uf.find(r) for r in rails]
+    out = {}
+    for g in gates:
+        a, b, m = uf.find(("d", g.a)), uf.find(("d", g.b)), uf.find(("m", g.metal))
+        if m not in ends and a != b and m in (a, b):
+            out[("d", g.a if m == a else g.b), ("m", g.metal)] = "one side of a transistor to its own gate"
+    return [q for q in out.items() if q[0] not in skip]
+
+
+def _own_loops(uf, lab, gates, rails, skip):
+    """[((region, wire), why)]: a p and an n transistor on one gate wire that both have a side on that wire's own net.
+
+    That is an inverter whose output is its input, whether or not its supplies are known yet (``_contradictions`` asks for them)."""
+    ends, on = [uf.find(r) for r in rails], defaultdict(dict)
+    for g in gates:
+        a, b, m = uf.find(("d", g.a)), uf.find(("d", g.b)), uf.find(("m", g.metal))
+        if m not in ends and a != b and m in (a, b):
+            on[g.metal].setdefault(int(lab[g.a]), ("d", g.a if m == a else g.b))
+    out = [((v[PD], ("m", k)), "an inverter's output to its own input") for k, v in on.items() if PD in v and ND in v]
+    return [q for q in out if q[0] not in skip]
+
+
 def _contradictions(uf, lab, gates, rails, skip):
     """Pairs of conductors that cannot be one net, judged by the inverters around them."""
     vdd, gnd = (uf.find(r) for r in rails)
@@ -838,6 +913,8 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
         links.append(Link(("m", m), ("d", t), 0.75, at, Evidence("inferred", 0.75, text)))
     for m, t, at, text in raw.paired:
         links.append(Link(("m", m), ("d", t), 0.75, at, Evidence("inferred", 0.75, text)))
+    for q in raw.below:
+        links.append(Link(("m", q.metal), q.other, q.conf, q.at, Evidence("inferred", q.conf, q.text)))
     for m, t, w in raw.fed:
         links.append(Link(("m", m), ("d", t), 0.95, (int(w[0] + w[2]) // 2, int(w[1] + w[3]) // 2), Evidence("image", 0.95, "long contact window inside diffusion")))
     for m, t, at, conf in edge_links(seg, raw.metal_lbl):
@@ -1146,7 +1223,7 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
     rest = [i for i in range(len(links)) if i not in no_strips]
     cut, _ = min_cut([plain[i] for i in rest], VDD, GND)
     reason = no_strips | {rest[i]: "power and ground" for i in cut}
-    fixed_gates, stuck = gates, set()
+    fixed_gates, stuck, left_alone, own, below = gates, set(), set(), [], {q.text for q in raw.below}
     pads = find_pads(f.metal, raw.metal_lbl, f.balls)
     for left in reversed(range(max_rounds)):
         uf = UnionFind()
@@ -1164,10 +1241,20 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
         found = _contradictions(uf, lab, gates, (VDD, GND), stuck)
         if seg.opened is not None:
             found += [q for q in _works_for(uf, gates, (VDD, GND), sure[VDD] | sure[GND]) if q[0] not in stuck]
-        if not found:
+            found += [q for q in _own_loops(uf, lab, gates, (VDD, GND), stuck) if q not in found]
+            own = _own_gates(uf, gates, (VDD, GND), stuck | left_alone) if raw.below else []
+        if not found and not own:
             break
         ok = {id(q) for q in kept}
         idx = [i for i in idx if id(links[i]) in ok]
+        for rail, group in _together(found, (VDD, GND)):     # often one place joins several wires to a supply
+            pool = [i for i in idx if i not in reason]
+            extra = [Link(canon(q.a), canon(q.b), q.conf, q.site, q.ev) for q in ruled]
+            whole = [Link(canon(group[0][0][0]), canon(u), 1.0, None, Evidence("manual", 1.0, "")) for (u, _), _ in group[1:]]
+            c, cap = min_cut([plain[i] for i in pool] + extra + whole, canon(group[0][0][0]), canon(rail))
+            if c and max(c) < len(pool) and cap <= max_cut:
+                reason.update({pool[i]: group[0][1] for i in c})
+                found = [q for q in found if q not in group]
         for (u, v), why in found:
             pool = [i for i in idx if i not in reason]
             extra = [Link(canon(q.a), canon(q.b), q.conf, q.site, q.ev) for q in ruled]
@@ -1180,6 +1267,12 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
                     reason[pool[i]] = why
                 else:
                     todo = [s for s in todo if s is not ruled[i - len(pool)].site]
+        if own:                                              # only what was concluded gives way, not what was seen
+            pool = [i for i in idx if i not in reason]
+            c = _untangled([plain[i] for i in pool], [(canon(u), canon(v)) for (u, v), _ in own], below)
+            reason.update({pool[i]: own[0][1] for i in c})
+            if not c:
+                left_alone |= {q for q, _ in own}
     for i, why in sorted(reason.items()):
         q = links[i]
         d.issues.append(Issue("cut_connection", f"dropped: it would connect {why} "
@@ -1194,6 +1287,9 @@ def build(f: Features, seg: Segmentation, raw: Raw, name="chip", *, repairs=(), 
     raw.links = kept + supply + ruled + bars
     for q in supply + list({q.b: q for q in lines if any(q is k for k in kept)}.values()) + bars:
         d.issues.append(Issue("inferred_supply", q.ev.note, where(q)))
+    for q in kept:
+        if q.ev is not None and q.ev.note in below:
+            d.issues.append(Issue("inferred_crossunder", q.ev.note, where(q)))
     for s in raw.sites:
         s.contact = 0.0
     for q in raw.links:

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from desiliconizer.extract.connect import Link, UnionFind, _feeders, _learned, _lone_bars, _no_strips, _works_for
+from desiliconizer.extract.connect import Link, UnionFind, _concluded_cut, _feeders, _learned, _lone_bars, _no_strips, _own_gates, _own_loops, _together, _untangled, _works_for
 from desiliconizer.extract.metalgate import Site
 from desiliconizer.ir.model import Evidence
 from desiliconizer.recon.logic import _no_gate
@@ -160,3 +160,58 @@ def test_what_nobody_draws_is_no_gate(parts, inputs, word):
     dr, tr = driver(*parts, inputs=inputs)
     why = _no_gate(9, dr, tr)
     assert word in why and bool(why) == bool(word)
+
+
+def test_wires_joined_to_a_supply_are_taken_together():
+    small, large, other = (((("m", m), r), f"a wire that works {k} transistors to a supply") for m, k, r in ((3, 4, VDD), (4, 12, VDD), (5, 9, GND)))
+    output = ((("d", 1), ("d", 2)), "the outputs of two inverters")
+    assert _together([small, output, large, other], RAILS) == [(VDD, [large, small])]
+
+
+def test_only_what_was_concluded_gives_way_even_if_it_is_not_the_weakest():
+    seen, below = Evidence("image", 0.6, "a contact"), Evidence("inferred", 0.9, "two outlines lead below")
+    out, gate, strip = ("d", 1), ("m", 1), ("d", 2)
+    links = [Link(gate, strip, 0.6, (0, 0), seen), Link(strip, out, 0.9, (9, 9), below)]
+    assert _concluded_cut(links, out, gate, {below.note}) == {1}
+    assert not _concluded_cut([*links, Link(gate, out, 0.6, (5, 5), seen)], out, gate, {below.note}), "what was seen joins them as well"
+
+
+def test_one_wrong_link_that_joins_many_outputs_to_their_gates_goes_first():
+    seen, below = Evidence("image", 0.9, "a contact"), Evidence("inferred", 0.8, "two outlines lead below")
+    link = lambda a, b, ev: Link(a, b, ev.conf, (0, 0), ev)                                                 # noqa: E731
+    left, right = [link(("m", 1), ("d", k), seen) for k in (11, 12, 13)], [link(("m", 2), ("d", k), seen) for k in (21, 22)]
+    true, false = link(("m", 2), ("m", 3), below), link(("m", 3), ("m", 1), below)
+    links = [*left, *right, true, false]
+    pairs = [(("d", 11), ("m", 3)), (("d", 12), ("m", 2)), (("d", 13), ("m", 2)), (("d", 21), ("m", 1))]
+    assert list(_untangled(links, pairs, {below.note})) == [6]
+    assert _untangled(links, [(("d", 21), ("m", 2))], {below.note}) == {}, "joined by what was seen"
+    assert _untangled(links, [(("d", 21), ("m", 9))], {below.note}) == {}, "not joined at all"
+    both = [*links, link(("m", 2), ("m", 1), below)]                                                       # two ways around: no single link parts them
+    assert set(_untangled(both, pairs[1:3], {below.note})) >= {7} and len(_untangled(both, pairs[1:3], {below.note})) == 2
+
+
+def test_an_output_on_its_own_gate_is_a_contradiction():
+    gates = [SimpleNamespace(metal=1, a=10, b=11), SimpleNamespace(metal=2, a=12, b=13)]
+    uf = UnionFind()
+    for a, b in ((("d", 10), GND), (("d", 11), ("m", 3)), (("d", 12), GND), (("d", 13), ("m", 4))):
+        uf.union(a, b)
+    assert _own_gates(uf, gates, RAILS, set()) == []
+    uf.union(("m", 3), ("m", 1))
+    pair = ("d", 11), ("m", 1)
+    assert _own_gates(uf, gates, RAILS, set()) == [(pair, "one side of a transistor to its own gate")]
+    assert _own_gates(uf, gates, RAILS, {pair}) == []
+    uf.union(("m", 1), GND)
+    assert _own_gates(uf, gates, RAILS, set()) == [], "a gate tied to its supply is another matter"
+
+
+def test_an_inverter_joined_to_its_own_input_is_known_without_its_supplies():
+    gates, _, lab = inverters(2)
+    uf = UnionFind()
+    for a in (2, 4):                                         # the output strips of the first one, on its own gate wire
+        uf.union(("d", a), ("m", 1))
+    assert _own_loops(uf, lab, gates, RAILS, set()) == [((("d", 2), ("m", 1)), "an inverter's output to its own input")]
+    assert _own_loops(uf, lab, gates, RAILS, {(("d", 2), ("m", 1))}) == []
+    uf.union(("d", 6), ("m", 2))                             # of the second one only the p transistor: not enough to say so
+    assert len(_own_loops(uf, lab, gates, RAILS, set())) == 1
+    uf.union(("m", 1), GND)
+    assert _own_loops(uf, lab, gates, RAILS, set()) == []

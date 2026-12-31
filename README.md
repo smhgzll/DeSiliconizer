@@ -132,7 +132,7 @@ For the UM66T:
 
 For a general tool:
 
-- **A second real chip.** In progress, and the most important open point. An RCA CD4035A gives 214 transistors and 37 gates, but does not run in simulation yet. Nine more photographs of the same technology give 49 complete gates between them, nine of them on a chip kept aside as a blind test, see [the figures](docs/BENCHMARKS.md#other-real-chips).
+- **A second real chip.** In progress, and the most important open point. An RCA CD4035A gives 211 transistors and 37 gates, but does not run in simulation yet. Nine more photographs of the same technology give 80 complete gates between them, 19 of them on a chip kept aside as a blind test, see [the figures](docs/BENCHMARKS.md#other-real-chips).
 - **Other processes.** Chips with polysilicon gates or several metal layers, which means nearly all modern ones, cannot be read yet.
 - **Better results from one photograph.**
 - **A test on a real FPGA board**, the Sipeed Tang Primer 20K.

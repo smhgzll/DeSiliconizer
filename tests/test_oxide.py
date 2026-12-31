@@ -100,6 +100,20 @@ def test_what_faces_a_gate_without_a_black_line_is_thin():
     assert (thick(None)[2:] > thick(oxide.drawn_as_gates(metal, DRAWN))[2:] + 0.3).all()
 
 
+def test_a_broad_black_border_is_the_edge_of_an_opening_too():
+    """A strip in a deep opening: the slope around it is as broad as a wire, and nothing else lies beside it."""
+    H, W = 200, 260
+    light, tiles, which = np.full((H, W), 120, np.uint8), np.ones((H, W), np.int32), np.zeros((H, W), np.int64)
+    light[40:160, 60:130], tiles[40:160, 60:130] = 18, 0
+    light[66:134, 86:104], tiles[66:134, 86:104], which[66:134, 86:104] = 125, 2, 1
+    metal = np.zeros((H, W), np.uint8)
+    stats = np.array([(0, 0, 0, 0, 0), (0, 0, W, H, int((tiles == 1).sum())), (86, 66, 18, 68, 18 * 68)])
+    samples = [("a", np.array([120.0, 120, 130]), np.eye(3) * 9), ("b", np.array([125.0, 160, 115]), np.eye(3) * 9)]
+    read = lambda **q: oxide.thickness(light, metal, tiles, stats, find_runs(tiles, metal), which, tiles > 0, samples, by_metal=None, largest=1, **q)[1]      # noqa: E731
+    assert read()[1] > 0.4 and read()[2] < -0.5
+    assert read(widest=16)[2] > -0.1
+
+
 @pytest.mark.parametrize("best", [oxide.Shadow(50.0, False), oxide.Shadow(86.0, True)])
 def test_the_shadow_is_taken_with_which_the_gates_lie_over_thin_oxide(monkeypatch, best):
     metal = bars(*[(20 + 40 * k, 20, 200) for k in range(8)], shape=(240, 400))

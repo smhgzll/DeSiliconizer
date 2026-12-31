@@ -28,7 +28,7 @@ from .outlines import outline_evidence
 from .slits import SLIT_CAP, between_edges, n_or_p, tile_colours
 from .supply import body_evidence, find_supplies
 from .tiles import Runs, cut_islands, find_runs, make_tiles, outline_level
-from . import channels, oxide, unaided, wells
+from . import channels, drawing, oxide, unaided, wells
 
 KNOTS = np.array([4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 45, 60, 90], float)
 EDGES = np.r_[0, (KNOTS[1:] + KNOTS[:-1]) / 2]
@@ -113,6 +113,7 @@ class Segmentation:
     thick: np.ndarray | None = None          # oxide over every region, -1 (thin) to +1 (thick)
     samples: list | None = None              # colour samples (x0, y0, x1, y1, class) that were used, found or given
     shown: bool = False                      # the user gave the samples, those of thin oxide as well
+    by_drawing: bool = False                 # p and n have one colour: how the gates are drawn told the types (segmentation/drawing.py)
 
     @property
     def label(self):
@@ -1058,10 +1059,15 @@ MOSTLY_WIRE = 0.6                                            # share of the meta
 KNOWN_PART = 0.5                                             # trust in the class of a region beside a gate when its colour says otherwise
 
 
-def _sources_and_drains(f: Features, tiles, opened):
-    """The regions that are source or drain because of how they lie beside the gates, which are told by their width: ``channels.beside_gates``."""
+def _sources_and_drains(f: Features, tiles, opened, thick):
+    """The regions that are source or drain because of how they lie beside the gates, which are told by their width: ``channels.beside_gates``.
+
+    A large one below thick oxide is field that reaches a gate somewhere. As diffusion it would be a transistor as wide as the die."""
     drawn = wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal))
-    return channels.beside_gates(channels.open_stretches(opened, f.metal), drawn, tiles) if drawn else set()
+    if not drawn:
+        return set()
+    field = (thick > CLEAR_OXIDE) & (np.bincount(tiles.ravel(), minlength=len(thick)) >= LARGE_PX)
+    return {t for t in channels.beside_gates(channels.open_stretches(opened, f.metal), drawn, tiles) if not field[t]}
 
 
 def _as_diffusion(cls, trust, regions):
@@ -1075,7 +1081,7 @@ def _as_diffusion(cls, trust, regions):
 
 
 PER_NAT = 1 / 50                                             # lines and colours are many and hang together: 50 nats of them count as one
-RIM_OF_DIE = 10.0                                            # nats against a reading with all of the die's edge in wells
+RIM_OF_DIE = 100.0                                           # nats against a reading with all of the die's edge in wells: no chip is like that
 
 
 def _oxide_near_metal(f: Features, tiles, thick, free, *, reach=24, worth=0.5):
@@ -1086,31 +1092,83 @@ def _oxide_near_metal(f: Features, tiles, thick, free, *, reach=24, worth=0.5):
     return np.where(v < 0, worth * v, v).astype(np.float32)
 
 
-def _likely_types(f: Features, readings, tiles, thick, opened, rows):
+MAKES_SENSE = 0.6                                            # share of what the drawing explains that a reading of the colours has to reach
+MOSTLY_SURE = 0.5                                            # share of the gates that the drawing has to be sure of before it takes the place of the colours
+CHANCE = 0.3                                                 # what a reading that has nothing to do with the types reaches of it
+OVERRULES = 10.0                                             # how sure the drawing has to be of a gate to have a say in where the wells are
+
+
+def _likely_types(f: Features, readings, tiles, thick, opened, rows, runs=None):
     """The one of ``readings`` [(what it explains, n or p of every region)] that makes a CMOS circuit.
 
-    Outlines and colours tell which regions are of opposite type, and several readings often explain them about as well. What
-    is known of any CMOS circuit whatever its colours decides between them: gates on one wire are of both types, NMOS in
-    wells and PMOS outside, and there is substrate around the circuit. The wells are searched for under every reading."""
+    Outlines and colours tell which regions are of opposite type, and several readings often explain them about as well. How
+    any CMOS circuit is drawn, whatever its colours, decides between them (segmentation/drawing.py), and that there is
+    substrate around the circuit. The wells are searched for under every reading. If none of them makes sense, p and n have
+    no colours of their own on this photograph, and the drawing alone has to do, as long as it is sure of most gates or the
+    colours are no better than chance. Then the second value tells which regions lie in a well; it is None otherwise. The
+    third one is 1 or -1 around the gates that the drawing is surest of, in a well or not."""
     free = (cv2.dilate(f.metal, np.ones((5, 5), np.uint8)) == 0).astype(np.float32)
     below = _oxide_near_metal(f, tiles, thick, free)
     open_ = (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2)
-    gates = channels.gates_on_wires(opened, f.metal, wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal)))
+    drawn = wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal))
+    layout = drawing.read_drawing(opened, f.metal, tiles, thick, drawn=drawn)
+    layout = drawing.with_colours(layout, drawing.colours_beside(layout.gates, f.lab, f.metal, tiles))
 
     def speaks_for(reading):
         explains, kind = reading
         q = np.where(tiles > 0, kind[tiles], 0).astype(np.float32) * free
         inside = wells.find_wells(q, free, below, f.dist, votes=oxide.gate_votes(f.metal, opened, q, free), pairs=rows,
                                   wide=wells.wide_areas(q, open_), alone=1.0)[0]
-        return PER_NAT * explains + wells.pairs_on_wires(gates, inside) - RIM_OF_DIE * wells.rim_in_wells(inside)
+        agrees = layout.agrees(inside)
+        return PER_NAT * explains + agrees - RIM_OF_DIE * wells.rim_in_wells(inside), agrees
     with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
         score = list(pool.map(speaks_for, readings))
-    return readings[int(np.argmax(score))][1]
+    best = max(range(len(score)), key=lambda i: score[i][0])
+    f.layout = layout, [round(a) for _, a in score], best
+    sure = layout.sureness()[layout.row] >= drawing.SURE
+    if len(sure) and score[best][1] < (MAKES_SENSE if sure.mean() >= MOSTLY_SURE else CHANCE) * layout.worth:
+        return *_types_by_drawing(f, layout, tiles, thick, opened, runs if runs is not None else find_runs(tiles, f.metal), drawn), None
+    return readings[best][1], None, _where_sure(layout, tiles.shape)
+
+
+def _where_sure(layout, shape):
+    """1 around the gates that the drawing is surest of and has in a well, -1 around those it has outside, 0 elsewhere.
+
+    Colours tell the types better than the drawing on the whole. Where it is as sure as this, though, it was right about
+    all gates of known type on which the two did not agree. It speaks for the well only: the regions beside a gate keep
+    what their colours say, for some of them are source and drain and some are body."""
+    around, near = np.zeros(shape, np.int8), drawing.AROUND
+    for i in np.flatnonzero(layout.sureness()[layout.row] >= OVERRULES):
+        x0, y0, x1, y1 = layout.gates.box[i]
+        around[max(y0 - near, 0):y1 + near, max(x0 - near, 0):x1 + near] = layout.type[layout.row[i]]
+    return around
+
+
+def _types_by_drawing(f: Features, layout, tiles, thick, opened, runs, drawn):
+    """(-1 (p) to +1 (n), whether in a well) for every region from the wells that the drawing shows, and from the oxide.
+
+    Thick oxide lies on the well and on the substrate, thin oxide on source and drain. The exceptions are seen beside the
+    gates: the ends of a gate reach over the body, and between two gates in series source and drain can lie below thick
+    oxide. A gate has one of them on each side, so where none is seen the longest region along that side is taken. Other diffusion below thick oxide is not told from the field in this way."""
+    inside = layout.wells(runs, tiles, thick)
+    says = np.zeros(len(thick))
+    for t, px in channels.said_beside_gates(channels.open_stretches(opened, f.metal), drawn or (14, 60), tiles).items():
+        says[t] = px
+    small = np.bincount(tiles.ravel(), minlength=len(thick)) < LARGE_PX
+    diffusion = (thick < 0) & (says >= 0) | (says > 0) & small
+    diffusion[0] = False
+    bare = np.array(sorted(channels.bare_sides(zip(layout.gates.box, layout.gates.axis), diffusion, tiles)), int)
+    diffusion[bare[small[bare]]] = True
+    n = np.where(diffusion, inside, ~inside)
+    out = np.where(n, 1.0, -1.0)
+    out[0] = 0
+    return out, inside
 
 
 def _found_samples(f: Features, ridge, line_thr):
-    """(samples, black level, that beside metal, n or p of every pixel) without a person (segmentation/unaided.py): surfaces first, then their
-    oxide, then p and n. The last is read region by region, so the grain of a photograph does not matter; 0 where not known."""
+    """(samples, black level, that beside metal, n or p of every pixel, wells, whether by the drawing) without a person (segmentation/unaided.py):
+    surfaces first, then their oxide, then p and n. The last is read region by region, so the grain of a photograph does not matter; 0 where not
+    known. The wells are 1 inside, -1 outside and 0 where the drawing does not tell; everywhere if it alone tells p from n, else around some gates."""
     light = f.lab[..., 0]
     tiles, st, _ = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=light)
     boxes = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr).samples()
@@ -1130,10 +1188,13 @@ def _found_samples(f: Features, ridge, line_thr):
     lines = unaided.outlines(runs, lambda at: oxide.outline_darkness(light, runs, at), seen.colour, f.lab, tiles)
     given = seen.colour, st[:, 4].astype(float), thick, lines, strip_pairs(runs, st), seen.use, unaided.three_parts(runs, seen.colour, seen.count, thick, st)
     if opened is None:
-        kind = unaided.n_or_p_silicon(*given)
+        kind, inside, body = unaided.n_or_p_silicon(*given), None, None
     else:
-        kind = _likely_types(f, unaided.likely_readings(*given), tiles, thick, opened, _facing_rows(f, thick, tiles, black))
-    return seen.samples(kind, thick, unaided.SAMPLES), black, shadow, np.where(np.abs(kind) > CLEAR_KIND, kind, 0).astype(np.float32)[tiles]
+        kind, inside, body = _likely_types(f, unaided.likely_readings(*given), tiles, thick, opened, _facing_rows(f, thick, tiles, black), runs)
+    if inside is not None:
+        body = np.where(tiles > 0, np.where(inside[tiles], 1, -1), 0).astype(np.int8)
+    kind_of_px = np.where(np.abs(kind) > CLEAR_KIND, kind, 0).astype(np.float32)[tiles]
+    return seen.samples(kind, thick, unaided.SAMPLES), black, shadow, kind_of_px, body, inside is not None
 
 
 def region_share(q, kind, *, clean=0.85, grainy=0.70):
@@ -1156,9 +1217,9 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
     ridge = np.full(f.shape, 255, np.uint8)
     ridge[y0:y1, x0:x1] = f.ridge[y0:y1, x0:x1]
     line_thr = line_thr or outline_level(f.ridge[y0:y1, x0:x1], f.dist[y0:y1, x0:x1])
-    black, shadow, kind = oxide.BLACK, oxide.Shadow(), None
+    black, shadow, kind, body, by_drawing = oxide.BLACK, oxide.Shadow(), None, None, False
     if learned and not seeds:
-        seeds, black, shadow, kind = _found_samples(f, ridge, line_thr)
+        seeds, black, shadow, kind, body, by_drawing = _found_samples(f, ridge, line_thr)
     if learned:
         q, on, odd, which = told_by_samples(f.lab, f.dist, f.metal, seeds)
         free = (cv2.dilate(f.metal, np.ones((5, 5), np.uint8)) == 0).astype(np.float32)
@@ -1197,11 +1258,16 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
     wide = None if opened is None else wells.wide_areas(q, (tiles > 0) & (thick[tiles] < 0.5) | (f.metal > 0) & (opened < -0.2))
     rows = _facing_rows(f, thick, tiles, black) if opened is not None and kind is not None else ()          # given samples tell more
     inside, _ = wells.find_wells(q, free, on if opened is not None else wells.tint_beside(*skin[:3]), f.dist,
-                                 votes=oxide.gate_votes(f.metal, opened, q, free) if opened is not None else wells.end_votes(f.metal, q, free), known=known, wide=wide, pairs=rows,
+                                 votes=oxide.gate_votes(f.metal, opened, q, free) if opened is not None else wells.end_votes(f.metal, q, free), known=known, wide=wide, pairs=rows, drawn=body,
                                  alone=1.0 if opened is not None else wells.ALONE)
     cls, trust = wells.classes_of(tiles, n, q, inside)
     if opened is not None:
-        cls, trust = _as_diffusion(cls, trust, _sources_and_drains(f, tiles, opened))
+        cls, trust = _as_diffusion(cls, trust, _sources_and_drains(f, tiles, opened, thick))
+        layout = getattr(f, "layout", None)
+        if layout and kind is not None and not by_drawing:   # a gate with source or drain on one side has the other one on the other side
+            g, small = layout[0].gates, st[:, 4] < LARGE_PX
+            other = channels.bare_sides(zip(g.box, g.axis), DIFF[cls].astype(bool), tiles, one=True)
+            cls, trust = _as_diffusion(cls, trust, {t for t in other if small[t]})
     # A large region has hundreds of neighbours, and the few that are read wrong must not outvote its own colour.
     U = TWO_SURE * (trust * np.sqrt(np.maximum(st[:, 4] / LARGE_PX, 1)))[:, None] * (1 - np.eye(4)[cls])
     for t, c in fixed.items():
@@ -1224,7 +1290,7 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
     mu, sd = fit_colour_model(f, seeds, lent=learned)
     return Segmentation(tiles, st, runs, post, mu, sd, ring_contacts(f.metal, f.ridge), trust < 0.2, np.zeros((0, 5), int), None,
                         Problem(np.arange(n), x, U, ea, eb, T, st), None, two_colours=True, skin=skin, opened=opened, thick=thick if opened is not None else None, samples=seeds,
-                        shown=kind is None)
+                        shown=kind is None, by_drawing=by_drawing)
 
 
 def doubtful_blocks(seg: Segmentation, *, near=60, min_tiles=12):

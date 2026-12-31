@@ -22,7 +22,7 @@ from .hooks import hooked
 from .lengthwise import line_across, passages
 from .plates import folded_loads, plate_gates
 from .polarity import wire_ends
-from . import rims, steps
+from . import rims, steps, tails, under
 from .repeat import metal_twins
 from .skin import DARK_CONTACT, DARK_END, SHORT, beside_window, body_straps, capped, contact_windows, opened_windows, lone_bars, nearest_region, strip_ends
 from .slanted import slanted
@@ -82,6 +82,7 @@ class Raw:
     paired: list = field(default_factory=list)    # (metal, tile, place, text): contacts that the other half of a transmission gate asks for, see drivers.py
     strips: list = field(default_factory=list)    # (region, class, text): read wrong, as the lines across the wire beside it show
     tied: list = field(default_factory=list)      # (metal, is it ground?, place, text): wires that have to be a supply, see drivers.py
+    below: list = field(default_factory=list)     # under.Below: strips that lead from the end of a wire below others, found by their outlines
 
 
 def _otsu(v, lo, hi, bins=64):
@@ -750,7 +751,7 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
             same += [(s.a, t.a) for t in parts if t.a != s.a] + [(s.b, t.b) for t in parts if t.b != s.b]
             s.box = tuple(f_(t.box[k] for t in parts) for k, f_ in enumerate((min, min, max, max)))
         sites.append(s)
-    strokes, as_gate, strips = None, None, []
+    strokes, as_gate, strips, below = None, None, [], []
     if drawn and seg.opened is not None:
         sites = [s for s in sites if not crumb(s, sites, drawn[0] * NARROWEST)]
         strokes = steps.Lines(f.lab, ml)
@@ -838,11 +839,13 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
                     sites += more
                     if as_gate is not None:
                         strips += field_by_tails(seg, ml, sites, as_gate)
+                sites, own = own_openings(f, ml, sites, score, {m for m, _, _ in ties})
+                below = led_below(f, seg, ml, sites, score, {m for m, _, _ in ties}, drawn[0] if drawn else min_gate_metal, own)
             strips = strips or []
-            strips += [q for q in too_thick(seg, wire_width(f.metal)) if q[0] not in {t for t, _, _ in strips}]
+            strips += [q for q in too_thick(seg, wire_width(f.metal), sites) if q[0] not in {t for t, _, _ in strips}]
             strips += field_goes_on(sites, lab, strips)
     return Raw(ml, ms, sites, ties, thr, [], vals, same, rails, fed(windows, seg, ml) if window_links else [],
-               hooked(seg, f.metal, ml, sites) if f.marks is not None else [], strips=strips)
+               hooked(seg, f.metal, ml, sites) if f.marks is not None else [], strips=strips, below=below)
 
 
 LONGEST_PAD = 5          # a contact is at most this many times as long as the narrowest gate is wide
@@ -1115,17 +1118,24 @@ def field_by_tails(seg, ml, sites, as_gate, *, beside=6, least=15, past=6):
     return [(t, c, why) for t, (c, why) in out.items()]
 
 
-def too_thick(seg, wire, *, times=5.5, around=40):
-    """[(region, class, why)]: regions read as diffusion that are thicker than diffusion is ever drawn, ``times`` as thick as a wire.
+def too_thick(seg, wire, sites=(), *, times=3.0, ever=5.5, around=40, along=0.25):
+    """[(region, class, why)]: regions read as diffusion that are thicker than diffusion is drawn, ``times`` as thick as a wire.
 
-    Diffusion is slow and leaks, so away from metal it is drawn as a strip. On the CD4046, for which the type of the silicon
-    is known, a guard band of p+ is the thickest at 4.8 widths of a wire; two regions read as p+ at 13 and 17 widths are n."""
+    Diffusion is slow and leaks, so away from metal it is drawn as a strip. On the CD4035A none is thicker than 3 widths of a wire;
+    on the CD4046, for which the type of the silicon is known, a guard band of p+ is the thickest at 4.8. In the solved UM66T 3 % are
+    thicker than 3 and 0.1 % than 4, sources and drains of broad transistors. So a region with gates on both sides, each over this part
+    of its length (``along``), may be up to ``ever`` widths thick."""
     lab, st, out = seg.label, seg.stats, []
+    lined = np.zeros((len(st), 2))                           # by gates, before and behind
+    for s in sites:
+        if s.kind == "gate":
+            for t, side in ((s.a, 0), (s.b, 1)):
+                lined[t, side] += (s.box[s.axis + 2] - s.box[s.axis]) / max(int(st[t, s.axis + 2]), 1)
     for t in np.flatnonzero(DIFF[lab].astype(bool) & (np.minimum(st[:, 2], st[:, 3]) >= times * wire)):
         x, y, w, h = (int(v) for v in st[t, :4])
         piece = np.pad((seg.tiles[y:y + h, x:x + w] == t).astype(np.uint8), 1)
         thick = 2 * float(cv2.distanceTransform(piece, cv2.DIST_L2, 3).max())
-        if not wire or thick < times * wire:
+        if not wire or thick < (ever if lined[t].min() >= along else times) * wire:
             continue
         near = np.unique(seg.tiles[max(y - around, 0):y + h + around, max(x - around, 0):x + w + around])
         near = near[(near > 0) & (near != t)]
@@ -1169,6 +1179,74 @@ def contacts_led(f, seg, ml, sites, score, narrow, tied, drawn, *, near=8):
             continue
         out += [replace(s, a=t, b=t) for t in beside_window(box, axis, region, seg.label)]
     return out
+
+
+def own_openings(f, ml, sites, score, tied):
+    """(sites, tails): what is known of wires that work gates and have no contact, put right by tails.py.
+
+    A bar that never leaves its opening is a contact where it was read as a gate. At the tail of a gate no channel remains."""
+    gates, fed = {}, set(tied)
+    for s in sites:
+        if s.kind == "gate":
+            gates.setdefault(s.metal, []).append((s.box, s.axis))
+        elif s.kind == "end" or holds_contact(s):
+            fed.add(s.metal)
+    own, bars = tails.tails(f.metal, ml, score, gates, fed)
+    out = []
+    for s in sites:
+        if s.kind == "gate" and s.metal in bars:
+            out += [replace(s, kind="cover", a=t, b=t, learned=True, conf=0.0, rim=INSIDE_BAR,
+                            why="metal that never leaves its opening and leads nowhere: nothing could drive a gate there") for t in {s.a, s.b} if t]
+        elif s.kind != "gate" or not any(t.metal == s.metal and t.axis == s.axis and _shared(t.rest, s.box, s.axis) > 0.5 and _shared(t.rest, s.box, 1 - s.axis) > 0
+                                         for t in own):
+            out.append(s)
+    return out, own
+
+
+def _shared(a, b, k):
+    """Part of the box ``b`` that lies within ``a`` along x (0) or y (1)."""
+    return (min(a[k + 2], b[k + 2]) - max(a[k], b[k])) / max(b[k + 2] - b[k], 1)
+
+
+INSIDE_BAR = 0.5             # what the model would have to say of such a bar: well above the least of a contact
+
+
+THIN = -0.25                 # a crossing over thin oxide with at least this score is no wire above a strip, whatever else it may be
+
+
+def led_below(f, seg, ml, sites, score, tied, drawn, own=(), *, near=8):
+    """Strips below other wires that start in an opening at the end of a narrow wire, see under.py.
+
+    Not from ends that work a gate. Where a contact is known already the question is only which other contact its strip leads to,
+    and only if no transistor lies at it.
+    A wire that works gates and has no contact anywhere must have one, so its best end is taken with a lower score as well.
+    """
+    held, fed = {}, set()
+    for s in sites:
+        if s.kind in ("gate", "end") or holds_contact(s):
+            held.setdefault(s.metal, []).append(s)
+            if s.kind != "gate":
+                fed.add(s.metal)
+    ends, best = [(t.box, t.metal, max(t.score, 0.0), True) for t in own], {}
+    tailed, known, busy = {t.metal for t in own}, set(), {r for s in sites if s.kind == "gate" for r in (s.a, s.b)}
+    for box, tail, m, axis in under.wire_ends(f.metal, ml):
+        if m in tied or m in tailed or min(box[2] - box[0], box[3] - box[1]) >= drawn or any(
+                g.kind == "gate" and past_channel(g, box, round(drawn), round(PAST_GATE * drawn)) for g in held.get(m, ())):
+            continue
+        v = max(score(box, m, axis), score(tail, m, axis))
+        there = [g for g in held.get(m, ()) if g.kind != "gate" and g.box[0] - near < box[2] and box[0] < g.box[2] + near and g.box[1] - near < box[3] and box[1] < g.box[3] + near]
+        if there:
+            if v >= under.OPEN and not any(r in busy for g in there for r in (g.a, g.b)):
+                known.add(len(ends))
+                ends.append((box, m, v, False))
+        elif v >= under.OPEN:
+            ends.append((box, m, v, m in held and m not in fed))
+        elif v >= under.NEEDED and m in held and m not in fed and v > best.get(m, (None, None, -1e9))[2]:
+            best[m] = box, m, v, True
+    seen = {m for i, (_, m, _, _) in enumerate(ends) if i not in known}
+    ends += [q for m, q in best.items() if m not in seen]
+    return under.strips_below(f, seg, ml, ends, [s.box for s in sites if s.kind == "gate" or s.kind == "cross" and s.narrow and s.rim is not None and s.rim > THIN],
+                              [(s.box, s.metal) for s in sites if s.kind == "end" or holds_contact(s)], judge=score, known=known)
 
 
 def holds_contact(s):

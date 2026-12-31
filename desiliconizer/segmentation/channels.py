@@ -218,18 +218,6 @@ def widths_over_thin_oxide(opened, metal, measure=None, *, piece=16):
     return out
 
 
-def gates_on_wires(opened, metal, gate=None, *, wide=14, long=24):
-    """Array of (wire, x, y, length) of what looks like a gate by its size; ``gate``: the widths of ``wells.gate_widths``, if known."""
-    _, wire = cv2.connectedComponents((metal > 0).astype(np.uint8), connectivity=4)
-    out = []
-    for box, axis in open_stretches(opened, metal):
-        w, l = width_and_length(box, axis)
-        x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
-        if (gate[0] < w <= gate[1] if gate else w >= wide) and l >= long and wire[y, x]:
-            out.append((wire[y, x], x, y, l))
-    return np.array(out, int).reshape(-1, 4)
-
-
 def _first_beside(tiles, box, side, *, reach=16):
     """The first region beside the metal in ``box``, which runs along y, for every row; 0 where none lies within ``reach``.
 
@@ -275,6 +263,11 @@ def beside_gates(stretches, drawn, tiles, *, least=24, slack=8, share=0.6):
     One lies on each side of a gate, and the two are not one region: that is seen around the end of a contact as wide as a
     gate. A region that several gates speak about is what most of its length beside them says.
     """
+    return {t for t, px in said_beside_gates(stretches, drawn, tiles, least=least, slack=slack, share=share).items() if px > 0}
+
+
+def said_beside_gates(stretches, drawn, tiles, *, least=24, slack=8, share=0.6):
+    """{region: px}: above 0 for source and drain, below 0 for the body beside the ends of a gate. See ``beside_gates``."""
     says = {}
     for box, axis in stretches:
         wide, long = width_and_length(box, axis)
@@ -289,7 +282,26 @@ def beside_gates(stretches, drawn, tiles, *, least=24, slack=8, share=0.6):
             continue
         for t, a, b in sides[0] + sides[1]:
             says[t] = says.get(t, 0) + (b - a if a >= k[0] - slack and b <= k[1] + slack else a - b)
-    return {t for t, px in says.items() if px > 0}
+    return says
+
+
+def bare_sides(gates, diffusion, tiles, *, least=0.25, half=0.5, one=False):
+    """Regions that have to be source or drain because a gate has none on that side otherwise: the longest one along it.
+
+    ``gates``: [(box, axis)]; ``diffusion``: a flag for every region. It has to go along ``half`` of the side at least and
+    must not be what lies on the other side as well. ``one``: only where the other side has its source or drain; a contact as
+    wide as a gate has none on either side."""
+    out = set()
+    for box, axis in gates:
+        v, q = (tiles, box) if axis == 1 else (tiles.T, (box[1], box[0], box[3], box[2]))
+        sides = [_first_beside(v, q, side) for side in (-1, 1)]
+        most = [np.bincount(s[s > 0]).argmax() if (s > 0).any() else 0 for s in sides]
+        if one and max(diffusion[s].mean() for s in sides) < half:
+            continue
+        for s, t in zip(sides, most):
+            if t and most[0] != most[1] and diffusion[s].mean() < least and (s == t).mean() >= half:
+                out.add(int(t))
+    return out
 
 
 def rows_of(channels, *, tol=10, part=0.12, near=64):

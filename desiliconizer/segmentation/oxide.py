@@ -31,6 +31,7 @@ class Shadow(NamedTuple):
 SOFT = 12.0              # levels over which the vote of an outline fades in
 COLOUR = 2.0             # weight of a region's own colour against the lines around it
 ROUNDS = 12              # of reading the regions by their colours and the colours by their regions
+WIDEST, SHORTEST = 32, 4    # px; an outline that says something about the oxide is at most so wide and at least so long
 FEW = 300                # px of a colour with outlines around them that count as much as the colours like it
 ALIKE = 0.15             # distance of two colours (Bhattacharyya) at which one tells little about the other
 
@@ -145,7 +146,7 @@ def learned_level(light, tiles, stats, runs, which, known, samples, usual, *, le
     return (found[first][2] + found[last][2]) / 2
 
 
-def over_metal(runs, widest=16, least=8):
+def over_metal(runs, widest=WIDEST, least=SHORTEST):
     """The runs that lead over metal from one region to another."""
     return np.flatnonzero((runs.a != runs.b) & (runs.metal > 0) & (runs.e - runs.s <= runs.metal + 2 * widest) & (runs.length >= least))
 
@@ -174,7 +175,8 @@ def drawn_as_gates(metal, drawn, *, long=5.0, full=0.5):
     return good[piece]
 
 
-def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=BLACK, by_metal=BLACK, beside=None, gates=None, largest=20, widest=16, least=8):
+def thickness(light, metal, tiles, stats, runs, which, known, samples, *, black=BLACK, by_metal=BLACK, beside=None, gates=None, largest=20,
+              widest=WIDEST, least=SHORTEST):
     """(per sample, per region): -1 (thin oxide) to +1 (thick). ``which`` sample every pixel looks like, where that is ``known``.
 
     Two regions with a black line in between have oxide of different thickness, with a faint one the same. The largest

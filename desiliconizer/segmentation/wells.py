@@ -35,6 +35,7 @@ HIDDEN = 1.0             # the same below metal or where the colour is not clear
 WRONG = 6.0              # well edges where the colours forbid them
 VOTE = 12.0              # nats for the end of a gate or of a strap
 WIDE = 1.5                  # nats per cell of a wide area of one type
+DRAWN = 3.0                 # nats per cell of a region that the drawing puts inside or outside (segmentation/drawing.py)
 PAIR = 40.0                 # nats for a row of channels whose place follows from the row that it faces (channels.py)
 OPEN_PX = 33
 RARE_WIDTH = 0.35          # a width this rare, against the lower of the peaks on both sides, parts wires from gates
@@ -341,12 +342,12 @@ def wide_areas(q, thin, *, reach=25, sure=0.15):
     return out
 
 
-def find_wells(q, free, tint, dist, *, votes=(), known=(), pairs=(), wide=None, alone=ALONE, c=CELL):
+def find_wells(q, free, tint, dist, *, votes=(), known=(), pairs=(), wide=None, drawn=None, alone=ALONE, c=CELL):
     """(inside, evidence): a map of the wells in cells of ``c`` px, and what spoke for each cell.
 
     ``votes`` are those of ``end_votes`` or, with the sign of the colour that they speak about, of ``oxide.gate_votes``. ``known`` holds boxes (x0, y0, x1, y1, inside) given by hand.
     ``wide``: see ``wide_areas``. ``alone`` is the weight of a strip that lies alone in the other type; little where the gates are known, for field looks the same.
-    ``pairs`` holds boxes (x0, y0, x1, y1, nats): see channels.py.
+    ``pairs`` holds boxes (x0, y0, x1, y1, nats): see channels.py. ``drawn`` is 1 where the drawing shows a well, -1 where it shows none.
     """
     share = _cells(free > 0, c)
     v = _cells(np.where(free > 0, q, 0), c) / np.maximum(share, 1e-6)
@@ -362,6 +363,11 @@ def find_wells(q, free, tint, dist, *, votes=(), known=(), pairs=(), wide=None, 
         e[y0 // c:y1 // c + 1, x0 // c:x1 // c + 1] = alone * v * min(1.0, pieces / 3)
     if wide is not None:
         e += WIDE * _cells(wide, c) / np.maximum(share, 0.2)
+    held = np.zeros(share.shape, bool)
+    if drawn is not None:
+        says = _cells(np.where(free > 0, drawn, 0).astype(np.float32), c) / np.maximum(share, 0.2)
+        held = np.abs(says) > 0.5
+        e += DRAWN * says
     for x0, y0, x1, y1, v in pairs:
         k = slice(y0 // c, max(y1 // c, y0 // c + 1)), slice(x0 // c, max(x1 // c, x0 // c + 1))
         e[k] += v / max(e[k].size, 1)
@@ -380,32 +386,7 @@ def find_wells(q, free, tint, dist, *, votes=(), known=(), pairs=(), wide=None, 
     e = e.ravel()
     inside = np.asarray(fusion._min_cut(e.size, np.maximum(-e, 0), np.maximum(e, 0), a, b, into, out), bool)
     inside, e = inside.reshape(n.shape), e.reshape(n.shape)
-    return drop_empty(inside, side, (np.abs(e) >= 50) | (_cells(dist >= OPEN_PX, c) > 0.5)), e
-
-
-def pairs_on_wires(gates, inside, *, true=0.85, wider=0.75, clearly=1.2, few=2, many=12, c=CELL):
-    """How much better than chance the well map ``inside`` makes pairs of the gates on every wire, in nats.
-
-    In CMOS a wire that drives gates drives an NMOS transistor for every PMOS one, and only NMOS lie in wells. And holes move
-    more slowly than electrons, so of such a pair the PMOS transistor is drawn wider, or both alike (UM66T), which then says
-    nothing: only gates that differ by ``clearly`` times count. ``gates``: array of (wire, x, y, length); the length of a
-    gate is the width of its transistor. ``true`` and ``wider``: share of the wires where the one and the other shows; a
-    gate that was missed or a contact taken for one spoils it. Wires with ``many`` gates would have both types by chance."""
-    if not len(gates):
-        return 0.0
-    v = inside[np.minimum(gates[:, 2] // c, inside.shape[0] - 1), np.minimum(gates[:, 1] // c, inside.shape[1] - 1)].astype(bool)
-    p, out = v.mean(), 0.0
-    order = np.argsort(gates[:, 0], kind="stable")
-    for own in np.split(order, np.flatnonzero(np.diff(gates[order, 0])) + 1):
-        n, k = len(own), int(v[own].sum())
-        if not few <= n <= many:
-            continue
-        chance = np.clip(1 - p ** n - (1 - p) ** n, 0.02, 0.98)
-        out += np.log(true / chance if 0 < k < n else (1 - true) / (1 - chance))
-        if 0 < k < n:
-            ratio = np.median(gates[own[~v[own]], 3]) / np.median(gates[own[v[own]], 3])
-            out += np.log(2 * wider) if ratio > clearly else np.log(2 * (1 - wider)) if ratio < 1 / clearly else 0
-    return float(out)
+    return drop_empty(inside, side, (np.abs(e) >= 50) | held | (_cells(dist >= OPEN_PX, c) > 0.5)), e
 
 
 def rim_in_wells(inside):
@@ -416,7 +397,7 @@ def rim_in_wells(inside):
 def drop_empty(inside, side, keep, *, most=1000, few=0.2):
     """Turn small wells that hold no n, and small gaps in a well that hold no p: there is nothing to draw them for.
 
-    ``keep`` marks cells known otherwise: by hand, or because they lie too far from any metal to be diffusion.
+    ``keep`` marks cells known otherwise: by hand, by the drawing, or because they lie too far from any metal to be diffusion.
     """
     inside = inside.copy()
     for kind, needs in ((True, 1), (False, -1)):

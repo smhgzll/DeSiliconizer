@@ -20,6 +20,7 @@ Written for developers who want to change or extend DeSiliconizer.
 | Broken strips | `extract/cracked.py`, `slanted.py`, `bridged.py`, `faint.py`, `between.py`, `eaten.py`, `buried.py` | Strips that dirt parts or narrows, that shift below a wire, or whose outline is faint |
 | Corrected regions | `segmentation/halves.py`, `boxes.py`, `patch.py` | Regions that hold two, and diffusion whose outline was missed round a contact |
 | What the netlist asks for | `extract/drivers.py`, `hooks.py` | Missing halves of drivers and pass gates, strips that only pass below a wire, gate wires tied to a supply |
+| Strips below wires | `extract/under.py`, `tails.py` | Where a wire goes on below others, told by two outlines, and the contact at the tail of a gate |
 | Loose ends | `extract/loose.py` | The contact that was missed at a transistor end that leads nowhere |
 | Second look | `extract/polarity.py`, `reconsider.py`, `underpass.py`, `lengthwise.py` | Regions read the other way, and strips followed below metal |
 | Nets | `extract/connect.py` | The `Design`: transistors, nets, issues |
@@ -145,16 +146,45 @@ Without samples (`segmentation/unaided.py`):
    check is how the metal was drawn. Metal as wide as a gate over a stretch five times that long is drawn for gates only
    (`oxide.drawn_as_gates`), so it has to lie over thin oxide, while widths between those of contacts and gates have to stay rare.
 4. What faces such metal without a black line in between is thin oxide as well. This frees strips whose colour was taken for thick oxide. With samples
-   given by hand this step and the one before are left out: the colours say more there.
+   given by hand this step and the one before are left out: the colours say more there. The slope at the edge of a deep opening can be as broad as a
+   wire, so black lines up to 32 px wide count (`oxide.WIDEST`), and from 4 px of length on.
 5. On thin oxide a strip in three parts, two ends of one colour and a middle of another, is body, diffusion, body (`three_parts`).
 6. A small model tells p from n silicon (`segmentation/line_model.py`). It learns two things in turns, from this photograph alone: the type of every region, from its
    lines, strips and colour; and what a line means, from the types. A line is described by its darkness and by the colours right beside it.
    A logistic regression gives the odds that both sides are of one type, separately for thick oxide, thin oxide and the steps between them.
 7. Where that ends depends on the start. So it starts 72 times and keeps up to ten readings that differ and explain much beyond chance; one type for
    the whole die would agree with everything and explains nothing. Each is kept with n and p exchanged as well, on thin oxide, on thick, and on both.
-8. What is known of any CMOS circuit decides between them (`metalgate._likely_types`). The wells are searched for under every reading. Then gates on
-   one wire should be of both types, NMOS in wells and PMOS outside, and the wider transistor of such a pair the PMOS, because holes are slower
-   than electrons (`wells.pairs_on_wires`). The edge of the die is substrate (`wells.rim_in_wells`).
+8. How any CMOS circuit is drawn decides between them (`metalgate._likely_types`). The wells are searched for under every reading, and
+   `segmentation/drawing.py` says how well they go with the gates.
+
+   At first it does not look at the colours. Gates side by side in one line are of one type, less surely so where thick oxide parts them. Of
+   two gates behind each other on one piece of metal, each in an opening of its own, one is NMOS and one is PMOS, and the wider one is the
+   PMOS, because holes are slower than electrons. A cell that was drawn once is used again, moved, turned or mirrored, so gates with the
+   same metal all around them are of one type (`drawing.repeated`; 136 of 136 pairs on the three chips with known answers). Plain parallel
+   bars do not count, nor does a pattern that an NMOS shares with the PMOS facing it. Each of these is a link between rows of gates, worth
+   the logarithm of its odds, and minimum cuts find the types that explain most of them.
+
+   Then the drawing teaches the colours (`drawing.with_colours`): the gates that it is sure of show how source and drain of either type look
+   on this photograph, a logistic regression tells the other gates by that, and all types are settled again, three times. How often it is
+   right about rows that it was not shown is the weight of the colours. On the HCF4056 and CD4000 that is little or nothing (64 and 49 %).
+   With it, the drawing has the right type for 244 of 258 gates on the CD4035A (236 without), 153 of 157 on the CD4035BK (148) and 261 of
+   334 on the CD4046 (209). The edge of the die is substrate, so a reading that puts it into a well is as good as impossible
+   (`wells.rim_in_wells`).
+
+   On the whole the chosen reading of the colours is better than the drawing. Where the drawing is very sure of a gate, though, it has a say
+   in the last search for wells (`metalgate._where_sure`). On the three chips with known answers the two disagreed about three gates of that
+   sureness, and the drawing was right about all three; below it the drawing was right about 19 of 44 only. This took the gates that lie in
+   the right body from 134 to 137 of 137 on the CD4035BK and from 234 to 235 of 238 on the CD4035A. The drawing speaks for the well alone.
+   When it corrected the colours of the regions beside such a gate as well, it turned the body at the ends of gates into source and drain,
+   and joined wires that are apart.
+
+   If no reading reaches 60 % of what the drawing can explain, p and n have no colours of their own on this photograph. Then the drawing
+   takes their place, provided that it is sure of at least half of the gates. If the best reading reaches less than 30 %, the colours are no
+   better than chance, and the drawing is taken in any case (CD4000: 11 %). Its wells go out from the gates to the next line on thick oxide
+   (`Drawing.wells`), and the last search for wells keeps them. Thin oxide is source and drain then, but for the body that is seen beside
+   the ends of a gate, and small regions of thick oxide between two gates in series are too. A gate that has no source or drain on one side
+   then gets the longest region along that side (`channels.bare_sides`, `metalgate._types_by_drawing`). The result says that its types were
+   inferred (`types_by_drawing`).
 9. On a grainy photograph the region counts more than the single pixel (`region_share`).
 
 The wells get one more kind of evidence then, which needs no colour at all (`segmentation/channels.py`). Beside a straight gate, dark
@@ -168,6 +198,9 @@ The odds of the wells and channels were counted on one chip, the CD4035A. The mo
 With or without samples, the gates then tell what lies beside them (`channels.beside_gates`). The edges of source and drain cross a gate, so the
 regions change at the same places on both sides of it, and what lies between these places is source or drain. On the CD4035A with samples 95 % of the regions
 found that way had been read as diffusion already. Such a region becomes diffusion of the type that its well asks for, whatever its colour says.
+Without samples there is one more rule: a gate that has source or drain on one side has the other one on the other side, so where none is seen there the
+longest region along that side is taken (`channels.bare_sides`). A contact to the body can be as wide as a gate, but has none on either side, so it stays what it is.
+On the CD4035BK this took the gates of known type with the right diffusion on both sides from 124 to 143 of 157, on the CD4035A from 237 to 239 of 258.
 The reverse, using these regions to search for wells, made the pale photograph worse and is not done.
 
 Three more things are learned from every photograph about itself, and used only where it shows them clearly:
@@ -181,13 +214,38 @@ Three more things are learned from every photograph about itself, and used only 
 - **Whether lines right at both ends of a strip tell a contact.** They count only if the sure contacts of the photograph show them three times as often as
   its sure crossings.
 
-What these correct is read once more, and then a second time for the neighbours. A region more than 5.5 times as thick as a wire is
-no diffusion either.
+What these correct is read once more, and then a second time for the neighbours. A region more than 3 times as thick as a wire is
+no diffusion either, unless gates line it on both sides; then the limit is 5.5. In the solved UM66T 3 % of the sources and drains are thicker than
+3 wires. On the CD4035BK the 24 broadest regions were looked at in the photograph: one is a drain, the others are field between the rows, which
+joined wires and supplies. Without them it has 18 complete gates instead of 14, but one true transistor less. On the CD4035A, CD4046 and CD4011 nothing changed. Telling the search for thin oxide about broad regions from
+the start was tried too and made it worse: 127 of 157 gates on the CD4035BK had the right diffusion on both sides, not 143.
+
+**Strips below other wires** (`extract/under.py`). With one layer of metal a wire crosses another one through the silicon: it ends in a contact, a strip of
+diffusion leads below the wires in between, and at its far end lies another contact or a transistor. Under thick oxide such a strip has
+nearly the colour of what surrounds it, so the classes of the regions often miss it. Its two outlines do show. The search starts at the end of a wire that
+looks like a contact to the model of `rims.py` and follows both lines from gap to gap. It takes the strip only if
+
+- both lines are seen in every gap between the wires, and not hidden for more than 160 px in one go,
+- every wire above it lies on thick oxide, for one over thin oxide would be a gate,
+- it ends at the opening of a contact that lies within the two lines, or at a region that is exactly as wide,
+- there is a wire in between: without one the two ends would have been joined in metal.
+
+If the strip itself does not show, the edges of the narrow well around it will do, provided both are equally far from the contact and no transistor lies in that well.
+A wire that works gates and has no contact at all needs a driver, so its best end is tried even if it looks less sure. `extract/tails.py` looks along the metal of such
+a wire: where its score falls and rises again, the gate has left the opening of its channel and enters that of a contact. These links are marked `inferred`
+and listed as `inferred_crossunder`.
 
 When nets are joined, the supplies are found by what they feed (`connect._feeders`): sources of one type on many gate wires, and
 then the partner that feeds the other type on the same gate wires. Transistors that a known supply seems to work as a gate are misread
 places and do not count, so the search goes on until it finds no more lines. An area that touches both supplies and more wires is no strip but a well
-read as one, and none of its contacts counts. A wire with four gates or more is cut from a supply at its weakest link.
+read as one, and none of its contacts counts. A wire with four gates or more is cut from a supply at its weakest link. If several
+such wires hang on one supply, they are cut from it together where the least evidence is lost, for often a single wrong contact joins them all.
+A transistor with one side joined to its own gate has no use in logic; on the solved UM66T there are 3 of 1701. If only links that were concluded
+join the two, those links go, and what was seen stays (`connect._untangled`). One wrong link often joins the outputs of many transistors to their gates, so
+the link that parts the most of them goes first.
+
+If the p and the n transistor on one gate wire both lead back to that wire, it is an inverter whose output is its input, and then the weakest link gives way even if it
+was seen (`connect._own_loops`). This does not ask for the supplies, because many drivers get them from short bars of metal that are tied only at the end.
 
 Once the nets are settled, bars of metal that lead nowhere are looked at (`connect._lone_bars`). A bar that meets diffusion of one kind only, works no gate and
 goes to no other metal ties a source to the body. In a stack of transistors the strip between two gates may bear one too, so the partner on the

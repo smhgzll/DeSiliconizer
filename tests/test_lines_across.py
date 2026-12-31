@@ -112,8 +112,16 @@ def test_field_goes_on_below_a_plain_crossing_but_not_where_the_oxide_is_thin():
 def test_what_is_far_thicker_than_a_wire_is_no_diffusion():
     seg = regions((400, 400), [(10, 10, 110, 200, PD), (130, 10, 160, 300, PD), (170, 10, 200, 300, PD), (210, 10, 390, 60, ND)])
     found = too_thick(seg, 14)
-    assert [(t, c) for t, c, _ in found] == [(1, NF)]        # 100 px thick; the strips of 30 and 50 px stay
+    assert [(t, c) for t, c, _ in found] == [(1, NF), (4, NF)]                             # 100 and 50 px thick; the strips of 30 px stay
     assert too_thick(seg, 0) == []
+
+
+def test_a_broad_drain_has_gates_on_both_sides():
+    seg = regions((400, 400), [(20, 100, 40, 200, ND), (60, 100, 110, 200, ND), (130, 100, 150, 200, ND)])
+    gates = [site("gate", (40, 100, 60, 200), 1, 2), site("gate", (110, 100, 130, 150), 2, 3)]
+    assert [t for t, _, _ in too_thick(seg, 14, gates[:1])] == [2]                         # a gate on one side only: the field beside a row
+    assert too_thick(seg, 14, gates) == []
+    assert [t for t, _, _ in too_thick(seg, 8, gates)] == [2]                              # nothing is that thick
 
 
 def test_the_kind_of_diffusion_comes_from_the_row():

@@ -157,9 +157,12 @@ def scale_problem(tech, metal):
             f"create the project again with --resize {q['wire_px'] / w:.2f}")
 
 
-def signs_of_misreading(transistors, opened, metal, *, uneven=3, least=20, few=0.02):
+def signs_of_misreading(transistors, opened, metal, *, by_drawing=False, uneven=3, least=20, few=0.02):
     """[(kind, text)]: what cannot be right about a CMOS die as a whole, however sure the single findings look."""
     out = []
+    if by_drawing:
+        out.append(("types_by_drawing", "p and n silicon look alike on this photograph. Which transistors are NMOS was inferred from how they are drawn: "
+                    "in rows, in pairs that face each other, the wider ones PMOS. No colour confirms it"))
     n, p = (sum(t.type == q for t in transistors) for q in ("nmos", "pmos"))
     if n + p >= least and max(n, p) > uneven * min(n, p):
         out.append(("uneven_types", f"{n} NMOS and {p} PMOS transistors: a CMOS circuit has about as many of both. The wells were "
@@ -494,7 +497,7 @@ def run(project: Project, progress=None, cancelled=None) -> Result:
     for box, n in doubtful:
         d.issues.append(Issue("doubtful_polarity", f"{n} regions here could as well have the opposite polarity (p/n, diffusion/field); "
                               "naming one region settles the block (GUI: Annotate > Region)", box))
-    for kind, text in signs_of_misreading(d.transistors, seg.opened, f.metal):
+    for kind, text in signs_of_misreading(d.transistors, seg.opened, f.metal, by_drawing=seg.by_drawing):
         d.issues.append(Issue(kind, text, tuple(int(v) for v in roi)))
         note("WARNING: " + text)
     note(f"{len(d.transistors)} transistors, {len(d.nets)} nets")
