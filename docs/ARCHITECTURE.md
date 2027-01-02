@@ -200,6 +200,10 @@ regions change at the same places on both sides of it, and what lies between the
 found that way had been read as diffusion already. Such a region becomes diffusion of the type that its well asks for, whatever its colour says.
 Without samples there is one more rule: a gate that has source or drain on one side has the other one on the other side, so where none is seen there the
 longest region along that side is taken (`channels.bare_sides`). A contact to the body can be as wide as a gate, but has none on either side, so it stays what it is.
+Between a gate and the contact beside it there is often only a slit of 2 to 5 px in sight, and the dark edges of both metals take up nearly all of it. Such a slit
+becomes a region of its own if a gate lies along one long side and a contact along the other, both over thin oxide (`tiles.slits_between_metal`,
+`channels.between_gate_and_contact`). It is always source or drain. This is done after p and n were told apart, for these slivers have no colour to learn from.
+Where the drawing tells the types, the region between a contact and a gate is source or drain as well (`channels.next_to_contacts`).
 On the CD4035BK this took the gates of known type with the right diffusion on both sides from 124 to 143 of 157, on the CD4035A from 237 to 239 of 258.
 The reverse, using these regions to search for wells, made the pale photograph worse and is not done.
 
@@ -234,6 +238,15 @@ If the strip itself does not show, the edges of the narrow well around it will d
 A wire that works gates and has no contact at all needs a driver, so its best end is tried even if it looks less sure. `extract/tails.py` looks along the metal of such
 a wire: where its score falls and rises again, the gate has left the opening of its channel and enters that of a contact. These links are marked `inferred`
 and listed as `inferred_crossunder`.
+
+A contact can also lie on the way of a wire, not at its end. Led along the wire, the score then rises from that of thick oxide and falls back to it within the length of a contact
+(`under.passing`). And two contacts often face each other across one or two wires only. Each gap is too short then to follow a line from one to the next, but both ends
+of the strip are known. So its two outlines have to lie beside both openings, each has to show in at least 35 % of every gap, and the wires in between have to lie on thick oxide
+(`under.face_to_face`). A bar to which such a strip leads from another wire is no lone bar that ties a source to the body.
+
+Three rules keep the ends of gates from passing for something else. Thin oxide at the end of a piece of metal counts only if it reaches beyond that end, because the opening of a gate
+shows as slivers along both sides of it (`skin.capped`). Where the oxide below a wire is unclear for more than 20 px, one opening ends and another begins
+(`channels.NEXT_OPENING`). A piece of metal that lies in one opening all round is a contact or a bar on a source, never a gate alone (`tails.islands`).
 
 When nets are joined, the supplies are found by what they feed (`connect._feeders`): sources of one type on many gate wires, and
 then the partner that feeds the other type on the same gate wires. Transistors that a known supply seems to work as a gate are misread

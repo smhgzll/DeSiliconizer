@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+from scipy import ndimage
 
 from ..segmentation.classes import ND, NF, PD, PF
 from ..segmentation.repair import free_ends
@@ -104,6 +105,9 @@ def capped(opened, thick, tiles, lab, ml, sizes, *, limit=-0.25, side=(4, 9), go
     diffusion, below thin oxide or right behind the rim, the opening lies inside that strip: a contact too. ``thick`` tells the regions below thin oxide
     (below 0) from those outside the opening. ``sizes``: least width and most length in px of the metal in the opening;
     small pieces are cracks, and along a long channel its end may be read wrong.
+
+    What lies at an end has to reach beyond it. The thin oxide in the opening of a gate shows as slivers along both sides of
+    the metal, and those stop where the metal does.
     """
     on = ((opened < limit) & (ml > 0)).astype(np.uint8)
     on = (cv2.morphologyEx(on, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) & (ml > 0)).astype(np.uint8)
@@ -111,6 +115,11 @@ def capped(opened, thick, tiles, lab, ml, sizes, *, limit=-0.25, side=(4, 9), go
     beside = nearest_region(tiles, 10)
     near = np.where((beside > 0) & (thick[beside] < 0), beside, 0)
     out, (a, b) = [], side
+    reach = np.array([(0, 0, 0, 0)] + [(0, 0, 0, 0) if q is None else (q[0].start, q[0].stop, q[1].start, q[1].stop) for q in ndimage.find_objects(tiles)])
+
+    def beyond(t, k, edge):
+        """Which of these regions go on past ``edge``? ``k``: up, down, left, right."""
+        return reach[t, k] <= edge - a if k in (0, 2) else reach[t, k] >= edge + a
 
     def around(x, y, w, h, m):
         """The kind of diffusion on at least three sides of the metal, and the regions; 0 if there is none.
@@ -137,11 +146,12 @@ def capped(opened, thick, tiles, lab, ml, sizes, *, limit=-0.25, side=(4, 9), go
             continue
         m = int(np.bincount(ml[y:y + h, x:x + w][piece[y:y + h, x:x + w] == i]).argmax())
         axis, caps, found = int(h >= w), [], []
-        for q in ((slice(max(y - b, 0), max(y - a, 1)), slice(x + 2, x + w - 2)), (slice(y + h + a, y + h + b), slice(x + 2, x + w - 2))) if axis else \
-                ((slice(y + 2, y + h - 2), slice(max(x - b, 0), max(x - a, 1))), (slice(y + 2, y + h - 2), slice(x + w + a, x + w + b))):
+        for q, k, edge in (((slice(max(y - b, 0), max(y - a, 1)), slice(x + 2, x + w - 2)), 0, y), ((slice(y + h + a, y + h + b), slice(x + 2, x + w - 2)), 1, y + h)) if axis else \
+                (((slice(y + 2, y + h - 2), slice(max(x - b, 0), max(x - a, 1))), 2, x), ((slice(y + 2, y + h - 2), slice(x + w + a, x + w + b)), 3, x + w)):
             if not ml[q].size or (ml[q] == m).mean() > going_on:
                 continue
             t = near[q][(ml[q] == 0) & (near[q] > 0)]
+            t = t[beyond(t, k, edge)]
             v = np.bincount(lab[t], minlength=4) / ml[q].size
             caps.append(PD if v[PD] > share else ND if v[ND] > share else 0 if v.sum() - v[PD] - v[ND] > body else None)
             found += t.tolist()

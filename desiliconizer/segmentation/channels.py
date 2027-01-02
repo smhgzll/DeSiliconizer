@@ -181,11 +181,15 @@ def find_channels(light, metal, thick, black, *, least=16, bars=None):
     return out
 
 
-def open_stretches(opened, metal, *, limit=-0.25, may=0.6, least=16, middle=(-3, 0, 3)):
+NEXT_OPENING = 20           # px of unclear oxide after which another opening begins: on the CD4046 3 of 21 gaps as long as that lie inside one gate
+
+
+def open_stretches(opened, metal, *, limit=-0.25, may=0.6, least=16, middle=(-3, 0, 3), gap=None):
     """[(box, axis)] of the straight pieces of metal that lie over thin oxide: what has a purpose there, a gate or a contact.
 
     ``opened`` as in ``Segmentation``; ``axis`` is the one across the metal, as at a ``Site`` of the extraction. A piece
-    goes on where the oxide is unclear for a while, below ``may``, as where the edge of the diffusion crosses the metal."""
+    goes on where the oxide is unclear for a while, below ``may``, as where the edge of the diffusion crosses the metal. With
+    ``gap`` (``NEXT_OPENING``) it ends where that takes more px than this: behind it another opening begins."""
     out = []
     for bar in straight_bars(metal, width=(8, 60)):
         v = _turned(opened, bar.along)
@@ -193,11 +197,12 @@ def open_stretches(opened, metal, *, limit=-0.25, may=0.6, least=16, middle=(-3,
         v = np.mean([v[at, np.clip(mid + j, 0, v.shape[1] - 1)] for j in middle], 0)
         cut = np.flatnonzero(np.diff(np.r_[False, v < may, False].astype(int)))
         for a, b in zip(cut[::2], cut[1::2]):
-            thin = a + np.flatnonzero(v[a:b] < limit)
-            if len(thin) >= least:
-                a, b = thin[0], thin[-1] + 1
-                q = int(np.median(bar.low[a:b])), int(bar.start + a), int(np.median(bar.high[a:b])) + 1, int(bar.start + b)
-                out.append((q if bar.along == 1 else (q[1], q[0], q[3], q[2]), bar.along))
+            at_all = a + np.flatnonzero(v[a:b] < limit)
+            for thin in np.split(at_all, np.flatnonzero(np.diff(at_all) > gap) + 1) if gap else [at_all]:
+                if len(thin) >= least:
+                    u, w = thin[0], thin[-1] + 1
+                    q = int(np.median(bar.low[u:w])), int(bar.start + u), int(np.median(bar.high[u:w])) + 1, int(bar.start + w)
+                    out.append((q if bar.along == 1 else (q[1], q[0], q[3], q[2]), bar.along))
     return out
 
 
@@ -264,6 +269,52 @@ def beside_gates(stretches, drawn, tiles, *, least=24, slack=8, share=0.6):
     gate. A region that several gates speak about is what most of its length beside them says.
     """
     return {t for t, px in said_beside_gates(stretches, drawn, tiles, least=least, slack=slack, share=share).items() if px > 0}
+
+
+def next_to_contacts(stretches, drawn, tiles, thick, *, long=24, thin=-0.5, reach=16, near=26, share=0.5):
+    """The regions below thin oxide that lie between a contact and a gate, as a set: the source or drain in which that contact lies.
+
+    Metal over thin oxide that is narrower than a gate is a contact. Next to it, on the way to a gate, there is nothing else that
+    the thin oxide could be opened for. This tells the strips at the end of a row, of which the gate shows one side only."""
+    gates = {1: np.zeros(tiles.shape, bool), 0: np.zeros(tiles.shape, bool)}
+    contacts = []
+    for box, axis in stretches:
+        wide, length = width_and_length(box, axis)
+        if drawn[0] <= wide <= drawn[1] and length >= long:
+            gates[axis][box[1]:box[3], box[0]:box[2]] = True
+        elif wide < drawn[0]:
+            contacts.append((box, axis))
+    out = set()
+    for box, _ in contacts:
+        for along in (1, 0):                                 # the gates beside it run along y, along x
+            v, g, q = (tiles, gates[1], box) if along == 1 else (tiles.T, gates[0].T, (box[1], box[0], box[3], box[2]))
+            x0, y0, x1, y1 = q
+            for side in (-1, 1):
+                first = _first_beside(v, q, side, reach=reach)
+                t = np.bincount(first[first > 0]).argmax() if (first > 0).any() else 0
+                if not t or thick[t] > thin or (first == t).mean() < share:
+                    continue
+                to = g[y0:y1, max(x0 - near, 0):x0] if side < 0 else g[y0:y1, x1:x1 + near]
+                if to.size and to.any(1).mean() >= share:
+                    out.add(int(t))
+    return out
+
+
+def between_gate_and_contact(boxes, stretches, drawn, shape, *, long=24, near=16, share=0.5):
+    """Those of the boxes (x, y, w, h) with a gate along one long side and a contact along the other, both over thin oxide."""
+    gate, contact = np.zeros((2, *shape), bool)
+    for box, axis in stretches:
+        wide, length = width_and_length(box, axis)
+        if wide < drawn[0] or wide <= drawn[1] and length >= long:
+            (contact if wide < drawn[0] else gate)[box[1]:box[3], box[0]:box[2]] = True
+    out = []
+    for x, y, w, h in boxes:
+        a, b = ((m[y:y + h, max(x - near, 0):x], m[y:y + h, x + w:x + w + near]) if h > w else (m[max(y - near, 0):y, x:x + w].T, m[y + h:y + h + near, x:x + w].T)
+                for m in (gate, contact))
+        a, b = ([s.size > 0 and s.any(1).mean() >= share for s in q] for q in (a, b))
+        if a[0] and b[1] or a[1] and b[0]:
+            out.append((x, y, w, h))
+    return out
 
 
 def said_beside_gates(stretches, drawn, tiles, *, least=24, slack=8, share=0.6):

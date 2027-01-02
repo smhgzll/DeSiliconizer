@@ -210,6 +210,19 @@ def test_a_piece_goes_on_where_the_oxide_is_unclear_but_not_where_it_is_thick():
     assert sorted(channels.width_and_length(*q)[1] for q in channels.open_stretches(opened, metal)) == [50, 60]
 
 
+@pytest.mark.parametrize("gap, lengths", ((12, [132]), (28, [60, 60])))
+def test_a_long_unclear_gap_is_the_end_of_a_gate(gap, lengths):
+    metal = np.zeros((200, 100), np.uint8)
+    metal[:, 40:60] = 255
+    opened = np.where(metal > 0, 0.9, 0.0).astype(np.float32)
+    opened[20:80, 40:60] = opened[80 + gap:140 + gap, 40:60] = -0.9
+    opened[80:80 + gap, 40:60] = 0.2
+    told = lambda **k: sorted(channels.width_and_length(*q)[1] for q in channels.open_stretches(opened, metal, **k))      # noqa: E731
+    assert told(gap=channels.NEXT_OPENING) == lengths
+    assert told() == [120 + gap]
+
+
+
 def test_the_plainest_gap_between_two_peaks_parts_the_widths():
     """Between gates of two widths there is a gap as well; compared with the peaks beside it, it is less plain (CD4035BK)."""
     widths = [13] * 900 + [16] * 60 + [19] * 900 + [21] * 1 + [23] * 200

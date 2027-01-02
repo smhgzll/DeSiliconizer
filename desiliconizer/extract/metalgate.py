@@ -32,7 +32,7 @@ from .underpass import lines_up, narrows
 from ..segmentation.metalgate import DIFF, ND, NF, PD, PF, Segmentation, bare_between
 from ..segmentation.contacts import edge_lines
 from ..segmentation.repair import _tips
-from ..segmentation.channels import open_stretches, straight_bars, widths_over_thin_oxide
+from ..segmentation.channels import NEXT_OPENING, open_stretches, straight_bars, widths_over_thin_oxide
 from ..segmentation.wells import gate_widths
 from ..segmentation.supply import find_supplies, given_supplies, strip_edges
 
@@ -839,8 +839,9 @@ def extract(f: Features, seg: Segmentation, *, max_len=70, min_w=8, min_gate_gap
                     sites += more
                     if as_gate is not None:
                         strips += field_by_tails(seg, ml, sites, as_gate)
-                sites, own = own_openings(f, ml, sites, score, {m for m, _, _ in ties})
+                sites, own = own_openings(f, ml, sites, score, {m for m, _, _ in ties}, seg.opened)
                 below = led_below(f, seg, ml, sites, score, {m for m, _, _ in ties}, drawn[0] if drawn else min_gate_metal, own)
+                ties = alone(ties, below)
             strips = strips or []
             strips += [q for q in too_thick(seg, wire_width(f.metal), sites) if q[0] not in {t for t, _, _ in strips}]
             strips += field_goes_on(sites, lab, strips)
@@ -1181,7 +1182,7 @@ def contacts_led(f, seg, ml, sites, score, narrow, tied, drawn, *, near=8):
     return out
 
 
-def own_openings(f, ml, sites, score, tied):
+def own_openings(f, ml, sites, score, tied, opened=None):
     """(sites, tails): what is known of wires that work gates and have no contact, put right by tails.py.
 
     A bar that never leaves its opening is a contact where it was read as a gate. At the tail of a gate no channel remains."""
@@ -1192,6 +1193,7 @@ def own_openings(f, ml, sites, score, tied):
         elif s.kind == "end" or holds_contact(s):
             fed.add(s.metal)
     own, bars = tails.tails(f.metal, ml, score, gates, fed)
+    bars = set(bars) | (tails.islands(ml, opened) & set(gates)) - fed if opened is not None else set(bars)
     out = []
     for s in sites:
         if s.kind == "gate" and s.metal in bars:
@@ -1215,7 +1217,7 @@ THIN = -0.25                 # a crossing over thin oxide with at least this sco
 
 
 def led_below(f, seg, ml, sites, score, tied, drawn, own=(), *, near=8):
-    """Strips below other wires that start in an opening at the end of a narrow wire, see under.py.
+    """Strips below other wires that start in an opening at the end of a narrow wire or on its way, see under.py.
 
     Not from ends that work a gate. Where a contact is known already the question is only which other contact its strip leads to,
     and only if no transistor lies at it.
@@ -1229,11 +1231,13 @@ def led_below(f, seg, ml, sites, score, tied, drawn, own=(), *, near=8):
                 fed.add(s.metal)
     ends, best = [(t.box, t.metal, max(t.score, 0.0), True) for t in own], {}
     tailed, known, busy = {t.metal for t in own}, set(), {r for s in sites if s.kind == "gate" for r in (s.a, s.b)}
-    for box, tail, m, axis in under.wire_ends(f.metal, ml):
+    at = [(box, m, max(score(box, m, axis), score(tail, m, axis))) for box, tail, m, axis in under.wire_ends(f.metal, ml)]
+    at += [(box, m, v) for box, m, _, v in under.passing(f.metal, ml, score)
+           if not any(z == m and b[0] - near < box[2] and box[0] < b[2] + near and b[1] - near < box[3] and box[1] < b[3] + near for b, z, _ in at)]
+    for box, m, v in at:
         if m in tied or m in tailed or min(box[2] - box[0], box[3] - box[1]) >= drawn or any(
                 g.kind == "gate" and past_channel(g, box, round(drawn), round(PAST_GATE * drawn)) for g in held.get(m, ())):
             continue
-        v = max(score(box, m, axis), score(tail, m, axis))
         there = [g for g in held.get(m, ()) if g.kind != "gate" and g.box[0] - near < box[2] and box[0] < g.box[2] + near and g.box[1] - near < box[3] and box[1] < g.box[3] + near]
         if there:
             if v >= under.OPEN and not any(r in busy for g in there for r in (g.a, g.b)):
@@ -1245,8 +1249,32 @@ def led_below(f, seg, ml, sites, score, tied, drawn, own=(), *, near=8):
             best[m] = box, m, v, True
     seen = {m for i, (_, m, _, _) in enumerate(ends) if i not in known}
     ends += [q for m, q in best.items() if m not in seen]
-    return under.strips_below(f, seg, ml, ends, [s.box for s in sites if s.kind == "gate" or s.kind == "cross" and s.narrow and s.rim is not None and s.rim > THIN],
-                              [(s.box, s.metal) for s in sites if s.kind == "end" or holds_contact(s)], judge=score, known=known)
+    gates, bars = [s.box for s in sites if s.kind == "gate"], [(s.box, s.metal) for s in sites if s.kind == "end" or holds_contact(s)]
+    below = under.strips_below(f, seg, ml, ends, gates + [s.box for s in sites if s.kind == "cross" and s.narrow and s.rim is not None and s.rim > THIN],
+                               bars, judge=score, known=known)
+    return below + _across(f, ml, score, at, bars, gates, held, fed, tied, drawn, {(q.metal, q.other[1]) for q in below if q.other[0] == "m"})
+
+
+def _across(f, ml, score, at, bars, gates, held, fed, tied, drawn, joined, *, same=6):
+    """Strips from one opening to another that faces it across other wires (under.face_to_face). ``joined``: pairs of wires known to share a strip."""
+    places = [(tuple(map(int, box)), m, v) for box, m, v in at if v >= under.OPEN and m not in tied and min(box[2] - box[0], box[3] - box[1]) < PAST_GATE * drawn and not any(
+        g.kind == "gate" and past_channel(g, box, round(drawn), round(PAST_GATE * drawn)) for g in held.get(m, ()))]
+    places += [(tuple(map(int, b)), m, 0.0) for b, m in bars if m not in tied and not any(
+        z == m and max(abs(o[k] + o[k + 2] - b[k] - b[k + 2]) for k in (0, 1)) <= 2 * same for o, z, _ in places)]
+    out = {}
+    for i, j, seen, share, box in under.face_to_face(f.lab, f.metal, ml, [p[:2] for p in places], gates, score):
+        (a, m, v), (_, z, w) = places[i], places[j]
+        needed = any(q in held and q not in fed for q in (m, z))
+        if not joined & {(m, z), (z, m)} and share > out.get((m, z), (0.0,))[0]:
+            out[m, z] = share, under.Below(m, ("m", z), ((a[0] + a[2]) // 2, (a[1] + a[3]) // 2), max(v, w), seen, share, needed, box)
+    return [q for _, q in out.values()]
+
+
+def alone(ties, below):
+    """Straps to the body without those to which a strip leads from another wire: a bar that belongs to a wire is no lone bar."""
+    bars = {m for m, _, _ in ties}
+    led = {m for q in below or () if q.other[0] == "m" and (q.metal in bars) != (q.other[1] in bars) for m in (q.metal, q.other[1])}
+    return [t for t in ties if t[0] not in led]
 
 
 def holds_contact(s):
@@ -1642,7 +1670,7 @@ def _drawn_gates(opened, metal, ml, across):
     at = lambda box: int(ml[(box[1] + box[3]) // 2, (box[0] + box[2]) // 2])             # noqa: E731
     wide = lambda box, axis: across(Site("", at(box), 0, 0, box, axis, (0, 0), (False, False), 0)) if at(box) else 0.0     # noqa: E731
     drawn, gates = gate_widths(widths_over_thin_oxide(opened, metal, wide)), defaultdict(list)
-    for box, axis in open_stretches(opened, metal) if drawn else ():
+    for box, axis in open_stretches(opened, metal, gap=NEXT_OPENING) if drawn else ():
         if drawn[0] <= wide(box, axis) <= drawn[1]:
             gates[at(box)].append((box, axis))
     return drawn, gates

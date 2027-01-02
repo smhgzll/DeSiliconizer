@@ -68,3 +68,23 @@ def test_a_gate_on_another_branch_of_the_same_metal_stays():
     beside = site((165, 70, 195, 100))                       # at the height of the tail, but far to its side
     sites, own = own_openings(f(args), args[1], [beside, site((70, 44, 110, 64)), site((70, 120, 110, 160))], args[2], set())
     assert len(own) == 1 and [s.box for s in sites] == [beside.box, (70, 120, 110, 160)]
+
+
+def test_a_piece_of_metal_that_lies_in_one_opening_is_an_island():
+    ml, oxide = np.zeros((100, 200), np.int32), np.zeros((100, 200), np.float32)
+    ml[40:60, 20:40], ml[40:60, 80:100], ml[40:60, 140:160] = 1, 2, 3
+    oxide[ml > 0] = -1.0
+    oxide[58:60, 80:100] = 1.0                               # the second climbs onto thick oxide
+    oxide[40:60, 140:160] = 0.0                              # below the third nothing is known
+    assert tails.islands(ml, oxide) == {1}
+
+
+@pytest.mark.parametrize("contact, kinds", ((False, ["cover", "cover"]), (True, ["cover", "gate"])))
+def test_a_square_too_short_for_the_model_is_a_contact_unless_it_has_one(contact, kinds):
+    args = wire([], length=18)
+    sites = [Site("gate", 1, 5, 6, (78, 44, 102, 54), 1, (0, 0), (False, False), 0.9)]
+    sites += [Site("cover", 1, 7, 7, (80, 40, 100, 44), 1, (0, 0), (False, False), 0.9, tip=True)] if contact else []
+    oxide = np.where(args[1] > 0, -1.0, 0.0)
+    out, own = own_openings(SimpleNamespace(metal=args[0]), args[1], sites, args[2], set(), oxide)
+    assert own == [] and sorted(s.kind for s in out) == kinds
+    assert [s.kind for s in own_openings(SimpleNamespace(metal=args[0]), args[1], sites[:1], args[2], set())[0]] == ["gate"], "without the oxide nothing is known"

@@ -27,7 +27,7 @@ from .copies import tile_copies
 from .outlines import outline_evidence
 from .slits import SLIT_CAP, between_edges, n_or_p, tile_colours
 from .supply import body_evidence, find_supplies
-from .tiles import Runs, cut_islands, find_runs, make_tiles, outline_level
+from .tiles import Runs, cut_islands, find_runs, make_tiles, outline_level, outline_mask, slits_between_metal, with_boxes
 from . import channels, drawing, oxide, unaided, wells
 
 KNOTS = np.array([4, 6, 8, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 45, 60, 90], float)
@@ -1001,17 +1001,18 @@ def _shadow_of_metal(f: Features, thickness, tiles, rim, *, most=2400, clear=0.2
     return SHADOWS[found.index(max(found))] if max(found)[1] else oxide.Shadow()
 
 
-def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, black=oxide.BLACK, shadow=oxide.Shadow(), by_gates=True):
-    """(tiles, stats, links, runs, thick, opened, shade, shadow): the regions of a die whose surfaces samples tell apart, and the oxide on them.
+def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, black=oxide.BLACK, shadow=oxide.Shadow(), by_gates=True, narrow=True):
+    """(tiles, stats, links, runs, thick, opened, shade, shadow, first slit): the regions of a die whose surfaces samples tell apart, and the oxide on them.
 
     ``black``: the edges of openings are darker than this, other outlines lighter; None if the photograph does not show the
     difference. Then ``thick`` is +1 everywhere and ``opened`` is None. ``shadow``: the same beside metal, None to search for it.
-    ``by_gates``: metal drawn as only gates are speaks for thin oxide as well (``_with_gates``)."""
+    ``by_gates``: metal drawn as only gates are speaks for thin oxide as well (``_with_gates``). ``narrow``: with the slits
+    between contacts and gates as the last regions; they are source or drain, and too narrow to tell anything about the others."""
     light = f.lab[..., 0]
     tiles, st, links = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=light, clear=clear)
     runs = find_runs(tiles, f.metal)
     if black is None:
-        return tiles, st, links, runs, np.ones(len(st)), None, np.ones(len(seeds)), None
+        return tiles, st, links, runs, np.ones(len(st)), None, np.ones(len(seeds)), None, len(st)
     samples = colour_samples(f.lab, f.dist, f.metal, seeds)
 
     def lines_beside(mean):
@@ -1043,7 +1044,16 @@ def _regions_and_oxide(f: Features, ridge, line_thr, seeds, q, which, clear, bla
         opened = _over_oxide(f, thick, tiles, rim, shadow)
     # What lies beside an opened stretch without a step is thin as well.
     thick = oxide.thin_beside(light, thick, tiles, f.metal, oxide.bridged(opened, f.metal), black=shadow.level, mean=shadow.mean)
-    return tiles, st, links, runs, thick, _over_oxide(f, thick, tiles, rim, shadow), shade, shadow
+    opened = _over_oxide(f, thick, tiles, rim, shadow)
+    first, there = len(st), channels.open_stretches(opened, f.metal, gap=channels.NEXT_OPENING) if narrow else []
+    drawn = wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal)) if narrow else None
+    if drawn:
+        line = outline_mask(f.metal, ridge, line_thr=line_thr, marks=f.marks, light=light)
+        close = channels.between_gate_and_contact(slits_between_metal((f.metal == 0) & (line == 0) & clear, f.metal, tiles > 0), there, drawn, tiles.shape)
+        if close:
+            tiles, st, links = with_boxes(tiles, st, links, f.metal, close)
+            runs, thick = find_runs(tiles, f.metal), np.r_[thick, np.full(len(close), -1.0)]
+    return tiles, st, links, runs, thick, opened, shade, shadow, first
 
 
 def _facing_rows(f: Features, thick, tiles, black):
@@ -1059,15 +1069,19 @@ MOSTLY_WIRE = 0.6                                            # share of the meta
 KNOWN_PART = 0.5                                             # trust in the class of a region beside a gate when its colour says otherwise
 
 
-def _sources_and_drains(f: Features, tiles, opened, thick):
-    """The regions that are source or drain because of how they lie beside the gates, which are told by their width: ``channels.beside_gates``.
+def _sources_and_drains(f: Features, tiles, opened, thick, by_place=False):
+    """The regions that are source or drain because of how they lie beside the gates, which are told by their width: ``channels.beside_gates``,
+    and with ``by_place`` those between a gate and a contact: ``channels.next_to_contacts``. Where colours tell the surfaces they know
+    better: the opening of a gate shows the body as well, where the gate ends.
 
     A large one below thick oxide is field that reaches a gate somewhere. As diffusion it would be a transistor as wide as the die."""
     drawn = wells.gate_widths(channels.widths_over_thin_oxide(opened, f.metal))
     if not drawn:
         return set()
     field = (thick > CLEAR_OXIDE) & (np.bincount(tiles.ravel(), minlength=len(thick)) >= LARGE_PX)
-    return {t for t in channels.beside_gates(channels.open_stretches(opened, f.metal), drawn, tiles) if not field[t]}
+    there = channels.open_stretches(opened, f.metal, gap=channels.NEXT_OPENING)
+    close = channels.next_to_contacts(there, drawn, tiles, thick) if by_place else set()
+    return {t for t in channels.beside_gates(there, drawn, tiles) | close if not field[t]}
 
 
 def _as_diffusion(cls, trust, regions):
@@ -1152,8 +1166,11 @@ def _types_by_drawing(f: Features, layout, tiles, thick, opened, runs, drawn):
     oxide. A gate has one of them on each side, so where none is seen the longest region along that side is taken. Other diffusion below thick oxide is not told from the field in this way."""
     inside = layout.wells(runs, tiles, thick)
     says = np.zeros(len(thick))
-    for t, px in channels.said_beside_gates(channels.open_stretches(opened, f.metal), drawn or (14, 60), tiles).items():
+    there = channels.open_stretches(opened, f.metal)
+    for t, px in channels.said_beside_gates(there, drawn or (14, 60), tiles).items():
         says[t] = px
+    if drawn:
+        says[list(channels.next_to_contacts(there, drawn, tiles, thick))] = 1
     small = np.bincount(tiles.ravel(), minlength=len(thick)) < LARGE_PX
     diffusion = (thick < 0) & (says >= 0) | (says > 0) & small
     diffusion[0] = False
@@ -1181,7 +1198,7 @@ def _found_samples(f: Features, ridge, line_thr):
     if black is not None:
         levels.insert(0, oxide.learned_level(light, tiles, st, runs, which, clear, colour_samples(f.lab, f.dist, f.metal, boxes), black))
     for black in dict.fromkeys(levels):
-        tiles, st, _, runs, thick, opened, _, shadow = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, clear, black, None)
+        tiles, st, _, runs, thick, opened, _, shadow, _ = _regions_and_oxide(f, ridge, line_thr, boxes, q, which, clear, black, None, narrow=False)
         if opened is None or (opened[f.metal > 0] < -0.25).mean() < MOSTLY_WIRE:
             break
     seen = unaided.Surfaces(f.lab, f.dist, f.metal, ridge, tiles, st, line_thr=line_thr)
@@ -1237,7 +1254,7 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
         tiles, st, links = make_tiles(f.metal, ridge, line_thr=line_thr, dist=f.dist, link_px=LINK_PX, marks=f.marks, light=f.lab[..., 0])
         runs, opened = find_runs(tiles, f.metal), None
     else:
-        tiles, st, links, runs, thick, opened, shade, _ = _regions_and_oxide(f, ridge, line_thr, seeds, q, which, clear, black, shadow, kind is not None)
+        tiles, st, links, runs, thick, opened, shade, _, first_slit = _regions_and_oxide(f, ridge, line_thr, seeds, q, which, clear, black, shadow, kind is not None)
         for on_it, like in ((thick < -CLEAR_OXIDE, shade < CLEAR_COLOUR), (thick > CLEAR_OXIDE, shade > -CLEAR_COLOUR)):
             told = told_by_samples(f.lab, f.dist, f.metal, seeds, only=like)[0] if like.any() else q      # one oxide, fewer colours to mistake
             if kind is not None:
@@ -1262,7 +1279,7 @@ def _segment_two(f: Features, seeds, *, line_thr=14, roi=None, overrides=None, l
                                  alone=1.0 if opened is not None else wells.ALONE)
     cls, trust = wells.classes_of(tiles, n, q, inside)
     if opened is not None:
-        cls, trust = _as_diffusion(cls, trust, _sources_and_drains(f, tiles, opened, thick))
+        cls, trust = _as_diffusion(cls, trust, _sources_and_drains(f, tiles, opened, thick, by_drawing) | set(range(first_slit, n)))
         layout = getattr(f, "layout", None)
         if layout and kind is not None and not by_drawing:   # a gate with source or drain on one side has the other one on the other side
             g, small = layout[0].gates, st[:, 4] < LARGE_PX

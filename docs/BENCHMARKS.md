@@ -294,24 +294,24 @@ Each was tested on places where the answer is certain anyway. These places come 
 
 ## Other real chips
 
-Measured on 2026-12-31. All are metal-gate CMOS with one metal layer. The photographs are not part of this repository, because
+Measured on 2027-01-01. All are metal-gate CMOS with one metal layer. The photographs are not part of this repository, because
 their terms do not allow it or are not known. A gate counts as complete if it has both its pull-up and its pull-down.
 
 **Correction.** Earlier editions of this page counted too many complete gates. Some of them could not be gates at all: transistors
 of one type alone led to both supplies, or the output was one of its own inputs. The program now rejects these and reports them as
 unresolved (`recon/logic.py`). Counted again by the same rule, the version of 2026-12-29 had 37 complete gates instead of 38 on the
 CD4035A with samples, 23 instead of 25 without, 1 instead of 5 on the CD4035BK and 1 instead of 2 on the MC14534. All columns below are
-counted that way. "Before" is the version of the night before (`3fb7f2e`).
+counted that way. "Before" is the version of 2026-12-31 (`98a9ea9`).
 
 **RCA CD4035A, a 4-stage shift register.** The rules for chips with few colours were developed on this photograph, so these
 numbers show what the method can do, not how it does on an unknown chip.
 
 | | 103 colour samples by hand | No samples |
 |---|---|---|
-| Transistors (NMOS / PMOS) | 98 / 113 | 103 / 114 |
-| Gates of known type that become the right transistor, of 258 | 237 | 239, and one of the wrong type |
-| Complete gates | 37 (37 before) | 36 (33 before) |
-| Nets without a driver | 23 (30 before) | 23 (29 before) |
+| Transistors (NMOS / PMOS) | 97 / 120 | 99 / 116 |
+| Gates of known type that become the right transistor, of 258 | 238 | 239, and one of the wrong type |
+| Complete gates | 37 (37 before) | 36 (36 before) |
+| Nets without a driver | 22 (23 before) | 22 (23 before) |
 
 The 258 gates are the bars as wide as a gate for which an earlier run with samples tells the type. So the figure for the run with samples says how many of its own
 gates become transistors, not how many are right.
@@ -323,22 +323,23 @@ does not run in simulation**: the driver of its clock line, among others, is not
 
 | Chip | Transistors (NMOS / PMOS) | Nets without a driver | Half a driver | Complete gates |
 |---|---|---|---|---|
-| CD4046, a PLL | 108 / 92 | 20 (26 before) | 27 (29) | 16 (15) |
-| CD4035BK, pale photograph | 105 / 129 | **36 (66 before)** | 18 (19) | 18 (18) |
-| CD4000 | 16 / 45 | 12 (11) | 0 (1) | 0 |
-| CD4011, at 0.6 of its size | 30 / 44 | 8 (15) | 5 (19) | 6 (6) |
-| HCF4056 | **106 / 145** (25 / 103) | 63 (65) | 38 (38) | **21 (1)** |
+| CD4046, a PLL | 102 / 94 | 20 (20 before) | 29 (27) | 16 (16) |
+| CD4035BK, pale photograph | 105 / 124 | 35 (36) | 18 (18) | 19 (18) |
+| CD4000 | 15 / 40 | 11 (12) | 0 (0) | 0 |
+| CD4011, at 0.6 of its size | 28 / 43 | 7 (8) | 5 (5) | 6 (6) |
+| HCF4056 | 110 / 161 | **41 (63)** | 45 (38) | 22 (21) |
 | K561IE11 | 22 / 239 | 31 (31) | 43 (43) | 0 |
 | MC14534 | 380 / 160 | 174 (174) | 101 (101) | 0 |
 | V4001, 1 megapixel | none | | | 0 |
-| **CD4516, blind test** | **112 / 153** (56 / 169) | **46 (59)** | **58 (44)** | **19 (9)** |
+| **CD4516, blind test** | **118 / 154** | **46 (46)** | **58 (58)** | **17 (19)** |
 
 No rule was written from looking at the CD4516, so that line is the honest answer to "does it read a chip it has never seen?": in part. It was run once with
-the finished program. It used to read three PMOS for every NMOS, and the program warned that it probably had not found the wells. Now there are 112 NMOS and 153 PMOS, no
-warning, and 19 complete gates instead of 9. Whether they are right has not been checked. 46 nets still have no driver, so the result is not usable yet.
+the finished program. **The rules of 2027-01-01 did not help it:** it has 15 more links below wires, but as many nets without a driver as before, and two complete gates less. What took the
+HCF4056 from 63 to 41 such nets may therefore fit the chips it was made on better than others. The step before had helped: on 2026-12-31 the wells were found and the gates went from 9 to 19.
+Whether the gates are right has not been checked. With 46 nets without a driver the result is not usable yet.
 
-On the HCF4056 the wells are found for the first time. All 21 gates were looked at in the photograph: 13 plainly have the shape of an inverter, seven large ones and the driver with
-three states cannot be judged by eye. The gates of the CD4011 lie in six of eight output drivers that are drawn alike. A CMOS chip has about as many NMOS as PMOS transistors; the
+On the HCF4056 the wells were found for the first time on 2026-12-31. All 21 gates of that version were looked at in the photograph: 13 plainly have the shape of an inverter, seven large ones
+and the driver with three states cannot be judged by eye. Of the three that are new now, two are plainly inverters and the third is a large driver. The gates of the CD4011 lie in six of eight output drivers that are drawn alike. A CMOS chip has about as many NMOS as PMOS transistors; the
 program says so itself where one type is nearly missing (`uneven_types`), here only on the K561IE11.
 
 **A chip with known answers: the CD4046.** Zeptobars shows the same die three times: whole, with the metal etched away, and with the
@@ -346,16 +347,16 @@ oxide etched away too. Without metal the contacts show as pits and the gates do 
 different colours. That gives answers that do not come from this program: 159 gates, 232 contacts, and the type of 83 % of the silicon.
 The bare photographs are used for measuring only. The program sees the whole die alone.
 
-| | 2026-12-28 | 2026-12-29 | 2026-12-30 | Now |
-|---|---|---|---|---|
-| Gates that become a transistor, of 159 | 0 | 144 | 151 | 143 |
-| True contacts that are found, of 232 | | 142 | 186 | 184 |
-| Contacts of the program that are real | | 66 % (328 of 499) | 89 % (586 of 660) | 90 % (618 of 686) |
-| Contacts taken for a transistor, of 232 | 0 | 5 | 6 | 10 |
-| Gates in a body of the right type, of 106 where that is known | | | 102 | 103 |
-| Area with the right type, on thin oxide | 12 % | 96.3 % | 95.2 % | 93.9 % |
-| Area with the right type, on thick oxide | 70 % | 93.7 % | 93.5 % | 85.2 % |
-| Complete gates | 0 | 3 | 4 | 16 |
+| | 2026-12-28 | 2026-12-29 | 2026-12-30 | 2026-12-31 | Now |
+|---|---|---|---|---|---|
+| Gates that become a transistor, of 159 | 0 | 144 | 151 | 143 | 144 |
+| True contacts that are found, of 232 | | 142 | 186 | 184 | 184 |
+| Contacts of the program that are real | | 66 % (328 of 499) | 89 % (586 of 660) | 90 % (618 of 686) | 91 % (640 of 707) |
+| Contacts taken for a transistor, of 232 | 0 | 5 | 6 | 10 | 7 |
+| Gates in a body of the right type, of 106 where that is known | | | 102 | 103 | 103 |
+| Area with the right type, on thin oxide | 12 % | 96.3 % | 95.2 % | 93.9 % | 93.7 % |
+| Area with the right type, on thick oxide | 70 % | 93.7 % | 93.5 % | 85.2 % | 85.4 % |
+| Complete gates | 0 | 3 | 4 | 16 | 16 |
 
 **The complete gates are right as far as the bare die tells.** 12 of the 16 consist of transistors that all lie on true gates.
 In the other four the bare die gives no answer for one transistor each. None lies on a contact.
@@ -385,25 +386,30 @@ measured wires over thick oxide. In the 66 rows of transistors marked by eye the
 
 Since then much more of the thin oxide below metal is found, so there are more bars to judge. Counted anew, with the widths of the present version:
 
-| | 2026-12-30 | 2026-12-31, night | Now |
-|---|---|---|---|
-| PMOS gates found, of 66 | 64 | 60 | 64, two of them doubtful |
-| NMOS gates found, of 43 | 29 | 41 | 41 |
-| Transistors with source and drain on one net | 10 | 14 | 5 |
-| Nets without a driver | 60 | 66 | 36 |
-| Complete gates | 8 | 18 | 18 |
+| | 2026-12-30 | 2026-12-31, night | 2026-12-31 | Now |
+|---|---|---|---|---|
+| PMOS gates found, of 66 | 64 | 60 | 64, two of them doubtful | 63 |
+| NMOS gates found, of 43 | 29 | 41 | 41 | 42 |
+| Transistors with source and drain on one net | 10 | 14 | 5 | 5 |
+| Nets without a driver | 60 | 66 | 36 | 35 |
+| Complete gates | 8 | 18 | 18 | 19 |
 
 The width decides here what counts as a gate, so the table shows how many of them become transistors of the right type, not whether the width
 is right. That was checked by eye on two dozen places. All 34 PMOS rows lie outside the wells (34 before) and 31 of the 32 NMOS rows inside
 (29 before). The type is right at 64 of 67 places marked by eye (53 before).
 
-**Nets without a driver.** On the CD4035BK 66 nets worked gates but had nothing to drive them; now there are 36. Most of the wires in question end in a contact, from which a strip
-of silicon leads below other wires. The strip has nearly the colour of its surroundings, but its two outlines show (`extract/under.py`). The search finds 107 such
-links on the CD4035BK, 34 on the CD4035A without samples and 18 on the CD4046, all marked `inferred`. 21 links from known contacts on the CD4035BK were looked at one by one
+**Nets without a driver.** On the CD4035BK 66 nets worked gates but had nothing to drive them; on 2026-12-31 there were 36 left. Most of the wires in question end in a contact, from which a strip
+of silicon leads below other wires. The strip has nearly the colour of its surroundings, but its two outlines show (`extract/under.py`). The search finds 153 such
+links on the CD4035BK, 45 on the CD4035A without samples and 28 on the CD4046, all marked `inferred`. 21 links from known contacts on the CD4035BK were looked at one by one
 in the photograph and all look right. There is no count of errors for the others. Of the links found at first on the CD4035A and CD4046, six were plainly wrong; each led to one
 of the conditions listed in [Architecture](ARCHITECTURE.md), so these three chips cannot tell how often the rule fails elsewhere.
 
-Fewer nets without a driver do not make more gates by themselves: the CD4035BK gained none. A gate needs all of its transistors, and most of the open nets still lack another part.
+On the HCF4056 the same search left 63 such nets. Many of their contacts lie on the way of a wire and not at its end, or face another contact across one or two wires only, and the source
+between a gate and its contact is often a slit of a few pixels. The program now looks for all three (see [Architecture](ARCHITECTURE.md)), and 41 nets are left. There are 147 links below wires there, 41 more than before.
+16 of the new ones were looked at in the photograph in a trial shortly before the final version: 14 look right, two are doubtful. 32 transistors are new and 13 are gone. Of 25 new ones that were looked at, two are
+false and one is doubtful; of the 13 that are gone, at least seven were false and three were real.
+
+Fewer nets without a driver do not make more gates by themselves: the CD4035BK gained none at first, and the HCF4056 gained one. A gate needs all of its transistors, and most of the open nets still lack another part.
 
 The same work took 13 false transistors off the CD4035BK. Ten of them were looked at: six are contacts at the end of a wire that a gate drives, four are bars of metal that lead nowhere.
 Two of these bars had been marked as gates by eye, because they are as wide, and a version in between left them out. The present one reads two such bars at the edge of an

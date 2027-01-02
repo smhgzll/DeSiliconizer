@@ -167,7 +167,9 @@ def asked(monkeypatch, sites, score):
         got.update({m: (v, need, i in known) for i, (_, m, v, need) in enumerate(ends)})
         return []
     monkeypatch.setattr(under, "strips_below", keep)
-    metalgate.led_below(SimpleNamespace(metal=(ml > 0).astype(np.uint8)), None, ml, sites, score, set(), 24)
+    monkeypatch.setattr(under, "passing", lambda *q: [])     # these are about the ends
+    monkeypatch.setattr(under, "face_to_face", lambda *q: [])
+    metalgate.led_below(SimpleNamespace(metal=(ml > 0).astype(np.uint8), lab=None), None, ml, sites, score, set(), 24)
     return got
 
 
@@ -188,3 +190,47 @@ def test_a_contact_at_a_transistor_is_not_asked(monkeypatch):
     contact = site("end", 1, 5, 5, (50, 42, 65, 60))
     assert asked(monkeypatch, [contact], good) == {1: (0.8, False, True)}
     assert asked(monkeypatch, [contact, site("gate", 9, 5, 6, (200, 42, 220, 60))], good) == {}
+
+
+def facing(*, line=True, over=-1.0, shift=0, gate=False, turned=False, long=False):
+    """Two contacts 46 px apart with one wire in between, so that only 8 px of the strip show before and behind it."""
+    light, ml = np.full((300, 260), SURFACE, np.float32), np.zeros((300, 260), np.int32)
+    rings = [(92, 66, 123, 108), (92 + shift, 154, 123 + shift, 280 if long else 196)]
+    for x in (90, 124) if line else ():
+        light[104:158, x:x + 2] = LINE
+    for x0, y0, x1, y1 in rings:
+        light[y0:y1, x0:x1] = RIM
+        light[y0 + 4:y1 - 4, x0 + 4:x1 - 4] = 140
+    boxes = [(100, 74, 115, 100), (100 + shift, 162, 115 + shift, 272 if long else 188)]
+    for m, (x0, y0, x1, y1) in ((1, (100, 40, 115, 100)), (2, (100 + shift, 162, 115 + shift, 290)), (3, (0, 122, 260, 138))):
+        light[y0:y1, x0:x1], ml[y0:y1, x0:x1] = METAL, m
+    gates = [(95, 120, 120, 140)] if gate else []
+    if turned:
+        light, ml, boxes, gates = light.T, ml.T, *([(b[1], b[0], b[3], b[2]) for b in q] for q in (boxes, gates))
+    lab = np.stack([light, np.full_like(light, 128), np.full_like(light, 128)], -1).astype(np.uint8)
+    judge = lambda box, m, axis: over if m == 3 else 1.0     # noqa: E731
+    return [q[:2] for q in under.face_to_face(lab, (ml > 0).astype(np.uint8), ml, [(boxes[0], 1), (boxes[1], 2)], gates, judge)]
+
+
+@pytest.mark.parametrize("turned", (False, True))
+def test_contacts_that_face_each_other_share_a_strip_if_its_lines_show_in_every_gap(turned):
+    assert facing(turned=turned) == [(0, 1)]
+
+
+@pytest.mark.parametrize("change", (dict(line=False), dict(over=0.5), dict(shift=12), dict(gate=True), dict(long=True)),
+                         ids=("no lines", "a wire over thin oxide", "not opposite", "a gate in between", "a long source"))
+def test_contacts_that_face_each_other_are_not_joined_otherwise(change):
+    assert facing(**change) == []
+
+
+def test_led_below_adds_the_strip_between_facing_contacts(monkeypatch):
+    ml = np.zeros((400, 300), np.int32)
+    ml[40:100, 50:65], ml[160:300, 50:65] = 1, 2
+    monkeypatch.setattr(under, "passing", lambda *q: [])
+    monkeypatch.setattr(under, "strips_below", lambda *q, **k: [])
+    monkeypatch.setattr(under, "face_to_face", lambda lab, metal, ml, places, gates, judge: [
+        (i, j, 12, 0.8, (48, 100, 67, 160)) for i, (b, m) in enumerate(places) for j, (o, z) in enumerate(places) if (m, z) == (1, 2) and abs(b[3] - 100) < 3 and abs(o[1] - 160) < 3])
+    f = SimpleNamespace(metal=(ml > 0).astype(np.uint8), lab=None)
+    gate = site("gate", 1, 5, 6, (45, 42, 70, 52))
+    out = metalgate.led_below(f, None, ml, [gate], lambda box, m, axis: 0.8, set(), 12)
+    assert [(q.metal, q.other, q.needed, q.share) for q in out] == [(1, ("m", 2), True, 0.8)]

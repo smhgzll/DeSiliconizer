@@ -21,6 +21,7 @@ CONTACT = 60                # px from the end of the wire within which the thick
 OPEN = -0.3                 # least score in the opening at the end
 THICK = -0.4                # highest score above the thick oxide in between; inside of one opening it falls to about -0.3
 INSIDE = -0.05              # least score all along a bar that never leaves its opening
+ISLAND = (0.02, 0.9)        # of the metal of a piece that lies in one opening: at most this part over thick oxide, at least this over thin
 
 
 @dataclass
@@ -87,3 +88,14 @@ def tails(metal, ml, score, gates, fed):
         if (ml[max(b[1] - 40, 0):b[3] + 40, max(b[0] - 40, 0):b[2] + 40] == m).sum() <= 1.25 * (b[2] - b[0]) * (b[3] - b[1]):
             bars[m] = b
     return out, bars
+
+
+def islands(ml, opened, *, thin=-0.25, thick=0.3):
+    """Pieces of metal that lie in one opening all round, by what is known of the oxide below them (oxide.around_metal).
+
+    Also those too short for ``tails``. In the CD4035A, CD4035BK, CD4046, CD4011 and HCF4056 some 230 pieces lie like that; nearly
+    all were read as contacts or as bars on a source before, and of those the bare die of the CD4046 shows none is a gate alone."""
+    n = int(ml.max()) + 1
+    size = np.maximum(np.bincount(ml.ravel(), minlength=n), 1)
+    over = [np.bincount(ml[q], minlength=n) / size for q in (opened > thick, opened < thin)]
+    return set(np.flatnonzero((over[0] < ISLAND[0]) & (over[1] > ISLAND[1])).tolist()) - {0}

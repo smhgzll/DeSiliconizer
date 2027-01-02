@@ -53,16 +53,8 @@ def outline_level(ridge, dist, *, share=0.45, least=14, most=36, off=9):
     return float(np.clip(share * np.percentile(v, 75), least, most)) if len(v) > 1000 else float(least)
 
 
-def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5.5, neck_px=5, link_px=3, marks=None, light=None,
-               clear=None):
-    """Label tiles; returns (labels int32 with 0 = none, stats array indexed by label, links).
-
-    Tiles with the same number in ``links`` can reach each other through a narrow passage
-    without crossing metal or an outline: they are one region of the die.
-    ``marks`` is the outline response of a second photo; it helps where the first is faint, or
-    dirty: that shows in ``light``, the lightness of the first. ``clear`` tells where the surface looks like one of the
-    marked colours: there a thin strip beside metal is one, not the dark edge of the metal.
-    """
+def outline_mask(metal, ridge, *, line_thr=14, marks=None, light=None):
+    """1 on every outline that parts two tiles, see ``make_tiles``."""
     line = (ridge > line_thr).astype(np.uint8)
     if marks is not None:
         line &= 1 - only_dirt(line, metal, marks)
@@ -74,6 +66,20 @@ def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5
     r = ridge.astype(np.float32)
     for k in ((1, 13), (13, 1)):
         line |= ((cv2.blur(r, k[::-1]) > line_thr * 0.8) & (ridge > line_thr * 0.4)).astype(np.uint8)
+    return line
+
+
+def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5.5, neck_px=5, link_px=3, marks=None, light=None,
+               clear=None):
+    """Label tiles; returns (labels int32 with 0 = none, stats array indexed by label, links).
+
+    Tiles with the same number in ``links`` can reach each other through a narrow passage
+    without crossing metal or an outline: they are one region of the die.
+    ``marks`` is the outline response of a second photo; it helps where the first is faint, or
+    dirty: that shows in ``light``, the lightness of the first. ``clear`` tells where the surface looks like one of the
+    marked colours: there a thin strip beside metal is one, not the dark edge of the metal.
+    """
+    line = outline_mask(metal, ridge, line_thr=line_thr, marks=marks, light=light)
     free = ((metal == 0) & (line == 0)).astype(np.uint8)
     wide = cv2.morphologyEx(free, cv2.MORPH_OPEN, np.ones((link_px, link_px), np.uint8))
     if clear is not None:
@@ -100,6 +106,28 @@ def make_tiles(metal, ridge, *, line_thr=14, min_area=40, dist=None, sliver_px=5
     links[lbl[inside]] = whole[inside]           # a tile lies in one component of the wider mask, or in none
     links[0] = -1
     return lbl, np.vstack([st[:1], st[keep]]), links
+
+
+def slits_between_metal(seen, metal, taken, *, wide=(2, 5), long=(10, 60), near=14, least=0.6, share=0.8):
+    """[(x, y, w, h)]: strips between two pieces of metal so close to each other that only a slit of them is in sight.
+
+    Beside a gate lies its source, and in the source the next contact. The dark edges of both take up nearly all of the gap. That
+    there is a gate on one side and a contact on the other has to be asked for elsewhere (``channels.between_gate_and_contact``). ``seen``:
+    where the colour is known for sure and no outline lies, ``taken``: what is a region already. The boxes are 1 px wider on both sides."""
+    free = (seen & (cv2.dilate(taken.astype(np.uint8), np.ones((3, 3), np.uint8)) == 0)).astype(np.uint8)
+    _, _, st, _ = cv2.connectedComponentsWithStats(free, connectivity=4)
+    out = []
+    for x, y, w, h, area in st[1:].tolist():
+        a, b = min(w, h), max(w, h)
+        if not (wide[0] <= a <= wide[1] and long[0] <= b <= long[1]) or area < least * a * b or a == b:
+            continue
+        M, u, v, p, q = (metal, x, y, w, h) if h > w else (metal.T, y, x, h, w)
+        sides = M[v:v + q, max(u - near, 0):u], M[v:v + q, u + p:u + p + near]
+        if all(s.size and s.any(1).mean() >= share for s in sides):
+            x0, y0, x1, y1 = (x - 1, y, x + w + 1, y + h) if h > w else (x, y - 1, x + w, y + h + 1)
+            x0, y0 = max(x0, 0), max(y0, 0)
+            out.append((x0, y0, min(x1, metal.shape[1]) - x0, min(y1, metal.shape[0]) - y0))
+    return out
 
 
 def only_dirt(line, metal, marks, *, clear=8, off=4, new=4, least=30):
@@ -270,3 +298,15 @@ def find_runs(lbl, metal, *, max_gap=90, min_len=5, workers=None) -> Runs:
             out.append(g[g[:, 3] - g[:, 2] + 1 >= min_len])
     q = np.vstack(out) if out else np.zeros((0, 9), np.int64)
     return Runs(*(q[:, i].astype(np.int64) for i in range(8)), q[:, 8] > 0)
+
+
+def with_boxes(tiles, stats, links, metal, boxes):
+    """(tiles, stats, links) with every box (x, y, w, h) as one more tile, where no metal and no other tile lies."""
+    tiles, stats, links = tiles.copy(), stats.tolist(), links.tolist()
+    for x, y, w, h in boxes:
+        q = slice(y, y + h), slice(x, x + w)
+        on = (metal[q] == 0) & (tiles[q] == 0)
+        tiles[q][on] = len(stats)
+        links.append(-1 - len(stats))
+        stats.append([x, y, w, h, int(on.sum())])
+    return tiles, np.array(stats, np.int32), np.array(links, np.int64)

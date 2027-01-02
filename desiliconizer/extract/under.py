@@ -81,6 +81,39 @@ def wire_ends(metal, ml, *, beyond=(12, 20), least=20):
     return out
 
 
+def passing(metal, ml, score, *, piece=16, step=4, top=0.2, thick=-0.4, sizes=(14, 64), reach=40, aside=(4, 12)):
+    """[(box, metal, axis, score)] of the short openings that a wire crosses: a contact on the way, with thick oxide before and behind it.
+
+    Led along the wire, the score of ``score`` (of rims.py) rises from that of thick oxide and falls back to it within the length of a
+    contact. Where the wire branches the metal of the branch hides what lies beside it, so nothing is told there."""
+    out = []
+    for bar in straight_bars(metal):
+        n = len(bar.low)
+        if n < piece + 6 * step:
+            continue
+        v, i = score.pieces(bar, piece, step), 0
+        while i < len(v):
+            j = i
+            while j < len(v) and v[j] >= 0:
+                j += 1
+            before, behind = v[max(i - reach // step, 0):i], v[j:j + reach // step]
+            if j > i and v[i:j].max() >= top and len(before) and len(behind) and max(before.min(), behind.min()) <= thick:
+                best = v[i:j].max()
+                first = i - 1 - int(np.argmax(before[::-1] <= (best + before.min()) / 2))        # still thick oxide by half
+                last = j + int(np.argmax(behind <= (best + behind.min()) / 2))
+                a, b = step * (first + 1) + piece // 2 - step // 2, step * (last - 1) + piece // 2 + step // 2
+                lo, hi = int(np.median(bar.low[a:b])), int(np.median(bar.high[a:b])) + 1
+                u, w, M = int(bar.start) + a, int(bar.start) + b, ml if bar.along == 1 else ml.T
+                on = M[u:w, lo:hi]
+                on = on[on > 0]
+                m = int(np.bincount(on).argmax()) if len(on) else 0
+                beside = [M[u:w, max(lo - aside[1], 0):max(lo - aside[0], 0)], M[u:w, hi + aside[0]:hi + aside[1]]]
+                if m and sizes[0] <= b - a <= sizes[1] and all(q.size and (q == m).mean() < 0.05 for q in beside):
+                    out.append(((lo, u, hi, w) if bar.along == 1 else (u, lo, w, hi), m, int(bar.along == 1), float(best)))
+            i = max(j, i + 1)
+    return out
+
+
 def outline(light, ml, box, *, wider=True, m=0, judge=None, most=15, rise=18):
     """The box of the opening around a wire's end: on each side out to the last dark line within ``most`` px of the metal.
 
@@ -285,6 +318,70 @@ def landings(ml, along, way, lo, hi, p, q, m, *, past=14, most=26, contact=48, l
             continue
         out.append((int(z), box if along else (box[1], box[0], box[3], box[2])))
     return out
+
+
+def face_to_face(lab, metal, ml, places, gates, judge, *, apart=(8, 90), off=5, around=(-3, 9), piece=3, least=0.35, contact=48, ring=20):
+    """[(place, place, px, share, box)]: openings of two wires that face each other across other wires, with a strip in between.
+
+    Where only one or two wires lie in between, each gap is so short that the lines of ``follow`` are too close to metal to be told.
+    But here both ends of the strip are known, so its outlines have to lie beside both openings. Each has to show in ``least`` of every
+    gap. The wires in between lie on thick oxide, and along the strip a contact is short: a long one is a source.
+    Of the pairs on the CD4035BK and the HCF4056 that are on two nets with a driver each, none shows more than 0.3.
+
+    ``places``: [(box, metal)]. ``gates``: boxes of the gates. The place numbers of each pair are in rising order."""
+    if len(places) < 2:
+        return []
+    look, channel, found = Outlines(lab, metal, ml, shade=3), np.zeros(ml.shape, bool), {}
+    for x0, y0, x1, y1 in gates:
+        channel[max(int(y0), 0):int(y1), max(int(x0), 0):int(x1)] = True
+    of, box_of = np.array([m for _, m in places]), np.array([b for b, _ in places])
+    size = box_of[:, 2:] - box_of[:, :2]
+    asked = np.zeros(len(places), bool)                      # only these can have another one across from them
+    for k in (0, 1):
+        for i in np.flatnonzero(size[:, k] <= contact):
+            gap = np.maximum(box_of[:, k] - box_of[i, k + 2], box_of[i, k] - box_of[:, k + 2])
+            asked[i] |= ((gap > 0) & (gap <= apart[1] + 2 * ring) & (of != of[i]) & (size[:, k] <= contact)
+                         & (np.minimum(box_of[:, 3 - k], box_of[i, 3 - k]) > np.maximum(box_of[:, 1 - k], box_of[i, 1 - k]))).any()
+    rings = [np.array([outline(look.light, ml, b, wider=w, m=m, judge=j) if on else b for (b, m), on in zip(places, asked)]) for w, j in ((True, judge), (False, None))]
+    for along in (True, False):
+        (a0, a1), (c0, c1) = ((1, 3), (0, 2)) if along else ((0, 2), (1, 3))
+        Q, G, A = (ml, channel, look.along_x) if along else (ml.T, channel.T, look.along_y.T)
+        for R in rings:
+            short = size[:, 0 if along else 1] <= contact
+            for i in np.flatnonzero(short & asked):
+                near = np.inf
+                for S in rings:
+                    gap, shift = S[:, c0] - R[i, c1], np.maximum(abs(S[:, a0] - R[i, a0]), abs(S[:, a1] - R[i, a1]))
+                    for j in np.flatnonzero((gap >= apart[0]) & (gap <= min(apart[1], near)) & (shift <= off) & (of != of[i]) & short & asked):
+                        lo, hi, p, q = (int(v) for v in (R[i, c1], S[j, c0], min(R[i, a0], S[j, a0]), max(R[i, a1], S[j, a1])))
+                        inside = Q[p + 4:q - 4, lo:hi]
+                        over = passed_below(Q, lo, hi, p, q, 0)
+                        if not inside.size or not over or over & {int(of[i]), int(of[j])} or set(np.unique(inside).tolist()) - over - {0} or G[p + 4:q - 4, lo:hi].any():
+                            continue
+                        share, seen = _in_every_gap(A, p, q, lo, hi, around, piece)
+                        if share >= least and over_thick(judge, ml, along, lo, hi, p, q, (of[i], of[j]), most=THICK):
+                            key, box = (int(min(i, j)), int(max(i, j))), (lo, p, hi, q) if along else (p, lo, q, hi)
+                            if key not in found or share > found[key][1]:
+                                found[key] = seen, share, box
+                            near = min(near, int(gap[j]))
+    return [(*k, *v) for k, v in sorted(found.items())]
+
+
+def _in_every_gap(A, p, q, lo, hi, around, piece):
+    """(share, px): in how much of the worst gap between ``lo`` and ``hi`` each of two lines beside ``p`` and ``q`` is seen, and px in sight of both."""
+    free = (A[p + 3:q - 2, lo:hi] >= 0).mean(0) > 0.5
+    cut = np.flatnonzero(np.diff(np.r_[0, free.astype(int), 0]))
+    gaps = [(a, z) for a, z in zip(cut[::2], cut[1::2]) if z - a >= piece]
+    lines = []
+    for base, way in ((p, -1), (q, 1)):
+        best = 0.0, 0
+        for d in range(*around):
+            r = base + way * d
+            if gaps and 1 <= r < A.shape[0] - 1:
+                on = A[r - 1:r + 2, lo:hi].max(0) >= SEEN
+                best = max(best, (min(float(on[a:z].mean()) for a, z in gaps), int(sum(on[a:z].sum() for a, z in gaps))))
+        lines.append(best)
+    return min(v for v, _ in lines), min(n for _, n in lines)
 
 
 class _Search:
